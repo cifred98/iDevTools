@@ -5,6 +5,8 @@ plugins {
 val releaseNumber = providers.gradleProperty("releaseNumber").orElse("0").get().toInt()
 require(releaseNumber in 0..999999)
 
+val nightlyBuild = providers.gradleProperty("nightly").isPresent
+val buildVersion = providers.gradleProperty("buildVersion").orElse("2.0.$releaseNumber")
 android {
     namespace = "dev.idev"
     compileSdk { version = release(37) { minorApiLevel = 1 } }
@@ -15,10 +17,12 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         targetSdk = 37
         versionCode = 20000 + releaseNumber
-        versionName = "2.0.$releaseNumber"
+        versionName = buildVersion.get()
+        manifestPlaceholders["appLabel"] = if (nightlyBuild) "iDevTools Nightly" else "iDevTools"
     }
     buildTypes {
         release {
+            if (nightlyBuild) applicationIdSuffix = ".nightly"
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")

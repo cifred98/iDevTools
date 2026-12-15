@@ -74,8 +74,36 @@ adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 adb shell am instrument -w -e class dev.idev.BridgeTest dev.idev.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
-## GitHub Actions
+## GitHub Actions and releases
 
-Push to `main` or run **Build and release iDevTools** manually. The workflow builds the native libraries from source on an x86-64 Linux runner, runs tests and uploads an unsigned release APK. Version numbers follow the workflow run number.
+| Trigger | Result |
+| --- | --- |
+| Pull request or feature branch | Tests and a debug APK artifact. No signing secrets. |
+| Push to main or manual run on main | Tests and a rolling `nightly` prerelease with `iDevTools-nightly.apk`. |
+| Push a tag such as `v2.1.0` | Tests and a stable GitHub Release with `iDevTools-2.1.0.apk`, generated notes and a SHA-256 checksum. |
 
-To publish signed releases from `main`, set repository Actions secrets `SIGNING_KEYSTORE_BASE64`, `KEYSTORE_PASSWORD` and `KEY_ALIAS`. Set `KEY_PASSWORD` if it differs from the keystore password. The separate signing job publishes the verified APK and SHA-256 checksum. Keep a secure backup of the signing key for future updates.
+Nightly installs alongside stable and uses separate app storage. Android version codes increase with the workflow run number. Each stable tag must point to a commit on main with a successful push build. Published stable releases are never replaced. Before signing is configured, main produces an unsigned workflow artifact and stable publication is blocked.
+
+### Set up signing once
+
+Keep the original signing key if you need to update existing installations. A different signing certificate requires reinstalling the stable app. Back up your private key and password outside the repository. Never share them in an issue, commit or chat.
+
+From a trusted checkout, install the JDK and [GitHub CLI](https://cli.github.com/) and run the following locally. Replace OWNER/REPO with the target repository. The helper validates the key, asks for confirmation and sends the four secrets to GitHub. It can generate a new key if you do not already have one.
+
+```bash
+gh auth login
+./scripts/configure-signing.sh OWNER/REPO
+```
+
+Alternatively use **Settings → Secrets and variables → Actions → New repository secret**. Set `SIGNING_KEYSTORE_BASE64` to the base64-encoded keystore, `KEYSTORE_PASSWORD` to the store password and `KEY_ALIAS` to the alias. Set `KEY_PASSWORD` if it differs from the store password. See [GitHub's secrets guide](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-secrets).
+
+### Publish
+
+Choose **Actions → Build and release iDevTools → Run workflow → main** to publish a nightly after adding secrets. For a stable release, choose a new version, verify the main push passed, and tag that commit. For example, from a checkout of the tested main commit:
+
+```bash
+git tag -a v2.1.0 -m "iDevTools 2.1.0"
+git push origin v2.1.0
+```
+
+Only maintainers should have permission to change workflows or push release tags. Verify downloaded APKs with the accompanying checksum using `sha256sum -c iDevTools-2.1.0.apk.sha256`.
