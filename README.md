@@ -1,1 +1,81 @@
 # iDevTools
+
+Standalone Android developer tools for a paired iPhone. The app supports arm64 and x86-64 on Android 14 or newer. Release builds use the application ID `com.idevice.location`. Debug builds use dev.idev and have separate settings. It needs USB host support for initial pairing. Normal use requires neither root nor a computer.
+
+## Developer Studio
+
+[Developer Studio](studio/README.md) is built into iDevTools. On ARM64 Android phones, open Developer Studio on the dashboard to import Swift, Objective-C and C projects from GitHub, edit, compile, sign and install them. You can also install an existing signed IPA on either supported architecture. The iPhone SDK is extracted locally from an Apple Xcode archive you provide.
+
+## First connection
+
+1. Unlock the iPhone and connect it to Android with a USB data cable. Grant Android USB access, accept Trust on the iPhone and follow setup. You can continue with limited tools and return to setup later.
+2. Open **Developer Mode** and check its status. If needed, use **Reveal Developer Mode on iPhone**, then enable it under Settings → Privacy & Security on the iPhone. Complete any restart and confirmation prompts there.
+3. For screen control, check the installed developer image. If missing, use **Prepare developer image** while online. The app caches the image from [doronz88/DeveloperDiskImage](https://github.com/doronz88/DeveloperDiskImage/tree/main/PersonalizedImages/Xcode_iOS_DDI_Cryptex) and requests personalization from Apple. A cached download may still need online personalization.
+4. To switch to Wi-Fi, put both devices on the same local network and unplug USB. Discovery uses Bonjour over IPv4. If discovery fails, check that the network allows multicast and communication between clients. Reconnect USB to prefer the wired connection. Pairings are encrypted locally using Android Keystore. Only one saved device is active at a time.
+5. Open **Screen control → Start sharing**. Tap or drag on the live view. Use Keyboard for basic US text, Rotate for orientation and Stop to end sharing. Tap the fullscreen icon during playback to hide the controls. Use Back or the upper-right exit icon to return. The viewer uses Apple's DisplayService, HEVC over RTP and Android MediaCodec. Still capture is a separate action. There is no audio, multitouch or Microsoft RDP endpoint.
+
+Device information, battery, diagnostics, apps, performance, location, files and power tools share the active connection. GPS simulation affects other apps on the iPhone. Clear it when finished and verify restoration after a disconnect. Map tiles are fetched from OpenStreetMap and cached locally. Viewing a map sends the visible tile coordinates to that provider. Coordinate entry and GPX playback work without map connectivity.
+
+## Temporary screenshot mode
+
+The viewer reserves the Android side and bottom gesture areas even in fullscreen. Start sharing and tap the screenshot icon in the toolbar or fullscreen corner. The viewer shows refreshing stills while the native HEVC stream stays active. Tap the video camera or press Back to return to live video. Switching is manual. Temporary frames stay in viewer memory and do not enter the separate Capture export flow.
+
+Screenshot updates have more latency than video. Touch stays active throughout. Live video remains visible until the first screenshot arrives. If a refresh fails, the last screenshot stays visible while capture retries silently, so the iPhone may have moved on from the displayed frame. iOS determines what each service can display. Review any obscured security prompts on the iPhone.
+
+## Using the tools
+
+- In GPS simulator choose Single pin or Waypoints. Tap the map to place a pin or add each stop. Choose Roads for public OSRM driving routes or Direct to stay offline. Undo removes the newest stop. The framing icon fits the route. Open Stops to reorder or remove points and Speed to select a pace. The bookmark button saves and loads named routes and pins. More opens coordinate entry and GPX import for routes. Single pin has separate coordinate, joystick and GPX controls. Landscape places the controls beside the map.
+- Follow roads uses OpenStreetMap driving directions from the public OSRM demo server. This sends up to 80 waypoint coordinates to router.project-osrm.org after you pause editing. Switch it off before placing stops for private, direct routing. Speed changes playback speed only. GPX imports start in direct mode and ignore track timestamps. Playback targets one update per second. Stop or completion requests restoration.
+- The map checks for a CurrentLocation dictionary in device information. The tested developer service supports simulation but has no verified live GPS readout. Without coordinates the app uses the last selected point or a world view.
+- Device and battery summaries refresh on opening. Performance collects samples while visible. Availability varies with the counters iOS exposes. Developer status, diagnostics, apps and media listings load automatically. Tap an app for its version, minimum iOS, file sharing flag and reported disk usage. Only some apps report sizes. The Performance panel derives transfer rates from successive samples. Diagnostics groups checks by component and identifies common crash fields. Freeze the log view to inspect a filtered snapshot while capture continues. Technical details previews the current section and can export its full report.
+- Files & media browses the AFC media area. Use breadcrumbs or Back to go up, search the current folder, filter media, reverse name order or switch layouts. Transfers use disk staging and chunked reads and writes. Uploads use unique names.
+
+## Editing files
+
+Open Files → On iPhone for the live AFC media area. There is no configured file-size ceiling. Available storage and memory still matter. The text editor pages through UTF-8 without splitting multibyte characters. Large property lists still need enough memory for parsing. Binary property lists are converted to XML for editing and converted back before saving. For binary plists containing object references, the app falls back to a read-only keyed archive viewer. It lists object numbers, class names and bounded previews without instantiating archived classes. Unsupported plist types may still fail to open. Use Fields for supported JSON and plist values, or edit the source with syntax highlighting, find and replace, and page-level undo and redo. JSON is validated before saving. Save to iPhone asks before replacing a live file. The app compares the original bytes with the current file, writes and verifies a temporary sibling, then requests a rename. Export a copy first if you need the original.
+
+Property lists open in Fields when supported. Nested paths include array indices. Inspect a data value to see its decoded format and size, a text or hex preview, or XML for a supported embedded binary plist. Edit text re-encodes UTF-8 data as Base64. Edit Base64 accepts encoded bytes directly. Detected Base64 strings keep their string type. A multi-page plist has a searchable Original overview with an optional Data only filter. This overview reads the original file, so use Edit pages to view pending changes. SQLite tables expose column types and key constraints under Columns. Core Data metadata tables are grouped last. Check database integrity runs SQLite quick_check on the working copy. Binary cells open a read-only preview. Large binary payloads are kept outside the result grid.
+
+Open **Files → Backups → Read from iPhone** to build a searchable temporary workspace over USB or Wi-Fi. Unlock the iPhone and approve the backup prompt there. Stop cancels the session. The default filter discards recognizable photo and video payloads on arrival, then removes media and camera-roll domains, media extensions, missing files and empty placeholders from the local index. This can omit app-specific media too. Switch off filtering before starting to retain those files. iOS controls what is transferred, so this may still take as long as a full backup.
+
+The transfer card shows iPhone preparation, bytes transferred, recent speed and indexing. Percentages and total sizes are estimates from DeviceLink batches when available. They can change during transfer. The app opens local manifests read-only without duplicating them.
+
+The backup library has shortcuts for property lists, SQLite files, JSON and text. Open File information for the path, stored size and available timestamps. The checklist icon next to Close compares the saved files with the manifest, including file lengths. This does not verify hashes. A difference is flagged for review.
+
+For repeated access, enable **Keep for incremental updates**. This stores a complete, unencrypted copy including available media in private Android storage excluded from Android backup. Open the saved copy offline or connect the same iPhone and select **Update cache**. A fresh unfiltered cache requests ForceFullBackup in an empty directory. The cache list reports the snapshot flag from Status.plist, which can still be incremental. Update cache reuses the device directory and original manifest without forcing a full transfer, following [idevicebackup2](https://github.com/libimobiledevice/libimobiledevice/blob/master/tools/idevicebackup2.c). iOS decides what to send. Filtered workspaces omit payloads and modify the index, so they cannot be used for updates. Updates run in place to avoid duplicating a potentially large cache. If interrupted after transfer setup, the cache is discarded. Close keeps a completed cache across restarts. The trash icon removes it.
+
+Temporary workspaces are private to the app and excluded from Android backup. Use Clear temporary files when finished. Remaining temporary workspaces are removed when the app process next starts. For existing backups use Open existing backup and choose the directory containing Manifest.db and the hashed file folders. Browse by app or system domain, follow the folder breadcrumbs, or switch search to All file paths. Editing leaves the source backup unchanged.
+
+For an app file, **Save to iPhone** requests access to the matching Documents folder through File Sharing or to an app container when iOS permits it. The live file must still match the original. If access is denied, the file has changed, or the domain is shared or system-owned, use **Export copy** to keep the edit. The app does not restore data, decrypt encrypted backups or change encryption settings.
+
+The browser takes design cues from [Material Files](https://github.com/zhanghai/MaterialFiles) for path navigation and type-specific icons. The source editor adapts interaction patterns from [Squircle CE](https://github.com/massivemadness/Squircle-CE/releases), including a read-only switch, go-to-line dialog and editing shortcuts. These are native Compose implementations. Line navigation, search and undo operate on the current page. Leave full screen to save or export edits.
+
+SQLite editing uses an app-private temporary copy. Choose a table, search or sort its rows, then edit a text, integer or real value. Save or export before leaving the editor. Editing requires a standard row ID. BLOB and NULL cells are read-only. Files from an active database may omit changes in separate WAL files. Close the iPhone app before saving a database. The editor refuses replacement when live WAL, shared memory or journal files are detected. Unsaved changes are lost on navigation.
+
+## Build and test
+
+Use Bash, a Gradle-compatible JDK (tested with JDK 26), Android SDK platform 37.1, build tools 36.0.0, NDK 28.2.13676358 and Rust with rustup. Set `ANDROID_HOME` to your Android SDK directory. Set `ANDROID_NDK_HOME` if the NDK is installed outside the SDK. Install the [Studio build dependencies](studio/README.md) before running the build on Linux. The first build downloads and verifies third-party dependencies.
+
+```sh
+rustup target add aarch64-linux-android x86_64-linux-android
+cargo install cargo-ndk --version 4.1.2 --locked
+./build.sh
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+Run `./build.sh` on a clean checkout before assembling a release. Native libraries are generated locally and excluded from version control. Run number N produces version 2.0.N and Android version code 20000 + N. For a local unsigned release run `./gradlew :app:assembleRelease -PreleaseNumber=1`. Production upgrades require the same signing certificate as the installed app.
+
+Run build.sh before using Android Studio and after changing Rust. It generates the JNI libraries from native/, prepares Studio, runs JVM tests and assembles the unified debug APK and instrumentation tests. Kotlin code under app/src/main/java/dev/idev/ owns USB multiplexing, discovery, session policy, UI and decoding. Rust owns the iPhone service clients and media transport.
+
+To run the Android bridge tests with a connected Android device, use the following commands. Other hardware tests require a prepared iPhone. Review their opt-in flags before running them, especially NoteTest, which sends real input.
+
+```sh
+adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+adb shell am instrument -w -e class dev.idev.BridgeTest dev.idev.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+## GitHub Actions
+
+Push to `main` or run **Build and release iDevTools** manually. The workflow builds the native libraries from source on an x86-64 Linux runner, runs tests and uploads an unsigned release APK. Version numbers follow the workflow run number.
+
+To publish signed releases from `main`, set repository Actions secrets `SIGNING_KEYSTORE_BASE64`, `KEYSTORE_PASSWORD` and `KEY_ALIAS`. Set `KEY_PASSWORD` if it differs from the keystore password. The separate signing job publishes the verified APK and SHA-256 checksum. Keep a secure backup of the signing key for future updates.

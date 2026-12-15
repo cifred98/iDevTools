@@ -1,0 +1,15 @@
+[package]
+name = "iphone"
+version = "0.1.0"
+edition = "2021"
+[lib]
+crate-type = ["cdylib"]
+[dependencies]
+jni = "0.21"
+serde_json = "1"
+serde="1"
+plist = "1"
+uuid = {version="1",features=["v4"]}
+tokio = { version="1",features=["rt-multi-thread","macros","net","io-util","time","sync"] }
+idevice = { version = "0.1.68", default-features = false, features = ["house_arrest", "mobilebackup2", "heartbeat", "rustls", "ring", "remote_pairing", "dvt", "location_simulation", "tcp", "rsd", "core_device_proxy", "tunnel_tcp_stack", "display_stream", "core_device", "pair", "mobile_image_mounter", "cryptexd", "diagnostics_relay", "installation_proxy", "afc", "crashreportcopymobile", "springboardservices", "syslog_relay", "sysmontap", "device_info", "application_listing", "amfi"] }
+base64="0.22"

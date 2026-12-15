@@ -1,0 +1,596 @@
+package dev.idev.studio
+
+import android.app.Activity
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.view.WindowManager
+import androidx.activity.*
+import androidx.activity.compose.*
+import androidx.activity.result.contract.ActivityResultContracts.*
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.*
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.*
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.*
+import androidx.core.content.FileProvider
+
+private val lime = Color(0xffadf681)
+private val ink = Color(0xff101311)
+private val muted = Color(0xffb3c1b6)
+private val panel = Color(0xff1d2420)
+
+class Editor : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        val studio = (application as StudioHost).studio
+        setContent {
+            MaterialTheme(
+                colorScheme =
+                    darkColorScheme(
+                        primary = lime,
+                        onPrimary = ink,
+                        surface = ink,
+                        background = ink,
+                        surfaceContainer = panel,
+                    )
+            ) {
+                DisposableEffect(studio.busy) {
+                    if (studio.busy) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    onDispose { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+                }
+                Surface(Modifier.fillMaxSize()) { Workspace(studio) }
+            }
+        }
+    }
+
+    @Composable
+    private fun Workspace(s: Studio) {
+        var tab by rememberSaveable { mutableIntStateOf(if (s.ready) 0 else 2) }
+        var latest by remember { mutableStateOf<Release?>(null) }
+        var check by remember { mutableIntStateOf(0) }
+        var unavailable by remember { mutableStateOf(false) }
+        LaunchedEffect(tab, check) {
+            if (tab == 2) {
+                unavailable = false
+                latest = runCatching { checkRelease() }.getOrNull()
+                unavailable = latest == null
+            }
+        }
+        var diagnostics by remember { mutableStateOf(false) }
+        var manual by rememberSaveable { mutableStateOf(false) }
+        var sign by remember { mutableStateOf(false) }
+        var incoming by remember { mutableStateOf<Uri?>(null) }
+        val pickSdk =
+            rememberLauncherForActivityResult(OpenDocument()) { uri ->
+                if (uri != null)
+                    s.runJob("Opening Xcode…") { s.read(uri).use { s.extract(it, latest) } }
+            }
+        val pickKey =
+            rememberLauncherForActivityResult(OpenDocument()) { if (it != null) s.identity = it }
+        val pickProfile =
+            rememberLauncherForActivityResult(OpenDocument()) { if (it != null) s.profile = it }
+        val pickSource = rememberLauncherForActivityResult(OpenDocument()) { incoming = it }
+        val saveSource =
+            rememberLauncherForActivityResult(CreateDocument("text/plain")) { uri ->
+                if (uri != null) s.save(uri) { it.write(s.source.toByteArray()) }
+            }
+        val saveUnsigned =
+            rememberLauncherForActivityResult(CreateDocument("application/octet-stream")) { uri ->
+                if (uri != null) s.save(uri) { s.exportIpa(false, it) }
+            }
+        val saveSigned =
+            rememberLauncherForActivityResult(CreateDocument("application/octet-stream")) { uri ->
+                if (uri != null) s.save(uri) { s.exportIpa(true, it) }
+            }
+        val all = arrayOf("*/*")
+        val enabled = !s.busy
+        val device by (application as StudioHost).studioDevice.collectAsState(initial = null)
+        val saved = s.provision.saved()
+        val autoSign = saved?.usable(device) == true
+        Column(
+            Modifier.safeDrawingPadding().imePadding().padding(horizontal = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth().padding(top = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton({ finish() }) { Text("‹ Back") }
+                Text(
+                    "Developer Studio",
+                    Modifier.weight(1f),
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    if (s.ready) "iOS  ·  ARM64" else "SETUP",
+                    color = lime,
+                    fontSize = 11.sp,
+                    letterSpacing = 1.sp,
+                )
+            }
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                listOf("Source", "Signing", "SDK", "Store").forEachIndexed { index, name ->
+                    FilterChip(tab == index, { tab = index }, { Text(name) })
+                }
+            }
+            if (s.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (s.status.isNotEmpty())
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        s.status,
+                        Modifier.weight(1f),
+                        fontSize = 14.sp,
+                        color = if (s.error) MaterialTheme.colorScheme.error else lime,
+                    )
+                    if (s.log.isNotEmpty()) TextButton({ diagnostics = true }) { Text("Log") }
+                }
+            when (tab) {
+                3 -> StorePanel(s)
+                0 -> {
+                    ProjectToolbar(
+                        s,
+                        enabled,
+                        { pickSource.launch(all) },
+                        { saveSource.launch(s.path.substringAfterLast('/')) },
+                    )
+                    key(s.github, s.path) {
+                        OutlinedTextField(
+                            s.source,
+                            { s.edit(it, s.bundle) },
+                            Modifier.weight(1f).fillMaxWidth(),
+                            readOnly = !enabled,
+                            visualTransformation = SwiftColors,
+                            keyboardOptions =
+                                androidx.compose.foundation.text.KeyboardOptions(
+                                    autoCorrectEnabled = false
+                                ),
+                            textStyle =
+                                MaterialTheme.typography.bodyMedium.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                    lineHeight = 21.sp,
+                                    color = Color(0xffe6f4eb),
+                                ),
+                            colors =
+                                OutlinedTextFieldDefaults.colors(
+                                    unfocusedContainerColor = panel,
+                                    focusedContainerColor = panel,
+                                ),
+                        )
+                    }
+                    OutlinedTextField(
+                        s.bundle,
+                        { s.edit(s.source, it) },
+                        Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        readOnly = !enabled,
+                        label = { Text("Bundle identifier") },
+                    )
+                    Row(
+                        Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Button(
+                            {
+                                if (!s.ready) tab = 2
+                                else
+                                    s.runJob("Building…") {
+                                        s.compile()
+                                        if (autoSign) s.provision.useSaved(device)
+                                        else "Built ${s.title} · unsigned"
+                                    }
+                            },
+                            Modifier.weight(1f),
+                            enabled = enabled,
+                        ) {
+                            Text(
+                                if (!s.ready) "Set up SDK"
+                                else if (autoSign) "Build & sign" else "Build"
+                            )
+                        }
+                        OutlinedButton({ tab = 1 }, Modifier.weight(1f), enabled = enabled) {
+                            Text(if (s.artifact != null) "Export" else "Signing")
+                        }
+                    }
+                }
+                1 ->
+                    Column(
+                        Modifier.verticalScroll(rememberScrollState()).padding(bottom = 20.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        Text(s.title, style = MaterialTheme.typography.headlineSmall)
+                        Text(s.bundle, color = muted)
+                        HorizontalDivider()
+                        s.artifact?.let { output ->
+                            if (output == s.signed) {
+                                Button(
+                                    {
+                                        val uri =
+                                            FileProvider.getUriForFile(
+                                                this@Editor,
+                                                "$packageName.internal.studio.ipa",
+                                                output,
+                                            )
+                                        setResult(
+                                            Activity.RESULT_OK,
+                                            Intent()
+                                                .setData(uri)
+                                                .putExtra("bundle", s.bundle)
+                                                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
+                                        )
+                                        finish()
+                                    },
+                                    Modifier.fillMaxWidth(),
+                                    enabled = enabled,
+                                ) {
+                                    Text("Install on iPhone")
+                                }
+                                OutlinedButton(
+                                    { saveSigned.launch("${s.title}-signed.ipa") },
+                                    Modifier.fillMaxWidth(),
+                                    enabled = enabled,
+                                ) {
+                                    Text("Export signed IPA")
+                                }
+                            }
+                            if (s.unsigned.isFile)
+                                OutlinedButton(
+                                    { saveUnsigned.launch("${s.title}-unsigned.ipa") },
+                                    Modifier.fillMaxWidth(),
+                                    enabled = enabled,
+                                ) {
+                                    Text("Export unsigned IPA")
+                                }
+                            HorizontalDivider()
+                        }
+                        if (autoSign && s.ready && s.artifact == null) {
+                            OutlinedButton(
+                                {
+                                    s.runJob("Building without signing…") {
+                                        s.compile()
+                                        "Built ${s.title} · unsigned"
+                                    }
+                                },
+                                Modifier.fillMaxWidth(),
+                                enabled = enabled,
+                            ) {
+                                Text("Build unsigned IPA")
+                            }
+                        }
+                        OutlinedTextField(
+                            s.frameworkNames,
+                            s::updateFrameworks,
+                            Modifier.fillMaxWidth(),
+                            readOnly = !enabled,
+                            singleLine = true,
+                            label = { Text("Additional SDK frameworks") },
+                            placeholder = { Text("MapKit, CoreLocation") },
+                        )
+                        AccountUi(s, device, saved)
+                        HorizontalDivider()
+                        TextButton({ manual = !manual }, enabled = enabled) {
+                            Text(
+                                if (manual) "Hide manual signing"
+                                else "Advanced · Import signing files"
+                            )
+                        }
+                        if (manual) {
+                            Text(
+                                "Use an Apple development identity and a matching provisioning profile for this bundle ID and iPhone. The password stays in memory.",
+                                color = muted,
+                            )
+                            OutlinedButton(
+                                { pickKey.launch(all) },
+                                Modifier.fillMaxWidth(),
+                                enabled = enabled,
+                            ) {
+                                Text(
+                                    if (s.identity == null) "Choose identity (.p12)"
+                                    else "Identity selected · Change"
+                                )
+                            }
+                            OutlinedButton(
+                                { pickProfile.launch(all) },
+                                Modifier.fillMaxWidth(),
+                                enabled = enabled,
+                            ) {
+                                Text(
+                                    if (s.profile == null) "Choose .mobileprovision"
+                                    else "Profile selected · Change"
+                                )
+                            }
+                            if (s.artifact == null)
+                                Text("Build the project in Source first.", color = muted)
+                            Button(
+                                { sign = true },
+                                Modifier.fillMaxWidth(),
+                                enabled =
+                                    enabled &&
+                                        s.artifact != null &&
+                                        s.identity != null &&
+                                        s.profile != null,
+                            ) {
+                                Text("Sign application")
+                            }
+                        }
+                    }
+                else ->
+                    Column(
+                        Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        Text(
+                            if (s.ready) "iOS ${s.sdkVersion} installed" else "Build on this phone",
+                            style = MaterialTheme.typography.headlineSmall,
+                        )
+                        Text("Swift 6.4.3   /   Clang 21   /   iOS 17+", color = lime)
+                        val release = latest ?: testedRelease
+                        fun open(url: String) {
+                            runCatching {
+                                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                }
+                                .onFailure {
+                                    s.status = "Install a browser to open Apple downloads."
+                                }
+                        }
+                        Text(
+                            when {
+                                unavailable ->
+                                    "Release feed unavailable · showing the tested version"
+                                latest == null -> "Checking xcodereleases.com…"
+                                else ->
+                                    "Latest stable · Xcode ${release.version} · iOS ${release.sdk}"
+                            },
+                            color = muted,
+                        )
+                        OutlinedButton(
+                            { open(release.download) },
+                            Modifier.fillMaxWidth(),
+                            enabled = enabled,
+                        ) {
+                            Text("Download Xcode ${release.version}")
+                        }
+                        if (release.version != testedRelease.version)
+                            TextButton({ open(testedRelease.download) }) {
+                                Text("Download tested Xcode 27.3")
+                            }
+                        if (unavailable) TextButton({ check++ }) { Text("Retry check") }
+                        Text(
+                            "Sign in on Apple’s website if asked. Once the download finishes, choose the .xip from Files. Keep Studio open during extraction. Allow several GB of free space.",
+                            color = muted,
+                        )
+                        TextButton({ open("https://developer.apple.com/download/all/?q=Xcode") }) {
+                            Text("Apple Developer downloads")
+                        }
+                        Text(
+                            "Tested with Xcode 27.3. Other toolchain versions may require a Studio update.",
+                            color = muted,
+                        )
+                        Text(
+                            "After setup you can build Swift, Objective-C and C projects offline. The editor saves changes on this phone.",
+                            color = muted,
+                        )
+                        Button(
+                            { pickSdk.launch(all) },
+                            Modifier.fillMaxWidth(),
+                            enabled = enabled,
+                        ) {
+                            Text(if (s.ready) "Replace SDK" else "Choose Xcode archive")
+                        }
+                        if (s.ready)
+                            OutlinedButton({ tab = 0 }, Modifier.fillMaxWidth()) {
+                                Text("Open editor")
+                            }
+                    }
+            }
+        }
+        if (diagnostics)
+            AlertDialog(
+                onDismissRequest = { diagnostics = false },
+                title = { Text("Build log") },
+                text = {
+                    SelectionContainer {
+                        Text(
+                            s.log,
+                            Modifier.verticalScroll(rememberScrollState()),
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp,
+                        )
+                    }
+                },
+                confirmButton = { TextButton({ diagnostics = false }) { Text("Close") } },
+            )
+        incoming?.let { uri ->
+            AlertDialog(
+                onDismissRequest = { incoming = null },
+                title = { Text("Replace ${s.path.substringAfterLast('/')}?") },
+                text = { Text("This replaces the current source and clears the previous build.") },
+                dismissButton = { TextButton({ incoming = null }) { Text("Cancel") } },
+                confirmButton = {
+                    TextButton({
+                        incoming = null
+                        s.runJob("Reading source…") {
+                            val bytes = s.read(uri).use { it.readNBytes(2_000_001) }
+                            require(bytes.size <= 2_000_000 && 0.toByte() !in bytes) {
+                                "Choose a source text file up to 2 MB"
+                            }
+                            s.edit(bytes.decodeToString(throwOnInvalidSequence = true), s.bundle)
+                            "Source imported"
+                        }
+                    }) {
+                        Text("Replace")
+                    }
+                },
+            )
+        }
+        if (sign) {
+            var password by remember { mutableStateOf("") }
+            AlertDialog(
+                onDismissRequest = { sign = false },
+                title = { Text("Unlock identity") },
+                text = {
+                    OutlinedTextField(
+                        password,
+                        { password = it },
+                        singleLine = true,
+                        label = { Text("P12 password") },
+                        visualTransformation = PasswordVisualTransformation(),
+                    )
+                },
+                dismissButton = { TextButton({ sign = false }) { Text("Cancel") } },
+                confirmButton = {
+                    Button({
+                        val secret = password
+                        password = ""
+                        sign = false
+                        s.runJob("Signing…") {
+                            s.read(s.identity!!).use { key ->
+                                s.read(s.profile!!).use { s.sign(key, it, secret) }
+                            }
+                            "Signed · iPhone verifies provisioning on install"
+                        }
+                    }) {
+                        Text("Sign")
+                    }
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun ProjectToolbar(s: Studio, enabled: Boolean, open: () -> Unit, save: () -> Unit) {
+    var importing by rememberSaveable { mutableStateOf(false) }
+    var files by remember { mutableStateOf(false) }
+    var repo by rememberSaveable { mutableStateOf("") }
+    var ref by rememberSaveable { mutableStateOf("") }
+    var folder by rememberSaveable { mutableStateOf("") }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.weight(1f)) {
+            TextButton({ files = true }, enabled = enabled) {
+                Text(
+                    s.path.substringAfterLast('/') + " ▾",
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                )
+            }
+            DropdownMenu(expanded = files, onDismissRequest = { files = false }) {
+                DropdownMenuItem(
+                    text = { Text("Replace current source file…") },
+                    onClick = {
+                        files = false
+                        open()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("Save current file as…") },
+                    onClick = {
+                        files = false
+                        save()
+                    },
+                )
+                HorizontalDivider()
+                if (s.repo.isNotEmpty()) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(if (s.github) "Switch to local project" else "Open ${s.repo}")
+                        },
+                        onClick = {
+                            files = false
+                            s.switchProject(!s.github)
+                        },
+                    )
+                    HorizontalDivider()
+                }
+                for (path in s.paths) DropdownMenuItem(
+                    text = { Text(path, color = if (path == s.path) lime else muted) },
+                    onClick = {
+                        files = false
+                        s.selectFile(path)
+                    },
+                )
+            }
+        }
+        TextButton({ importing = true }, enabled = enabled) { Text("GitHub") }
+        ProjectFiles(s, enabled)
+    }
+    if (s.github)
+        Text(
+            "${s.repo}  ·  ${s.revision.take(10)}  ·  ${s.paths.size} files",
+            color = muted,
+            fontSize = 12.sp,
+        )
+    if (importing)
+        AlertDialog(
+            onDismissRequest = { importing = false },
+            title = { Text("Import from GitHub") },
+            text = {
+                Column(
+                    Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        "Swift, Objective-C and C apps with one entry point. Studio skips Xcode build scripts, packages and custom entitlements. Review the code before signing."
+                    )
+                    TextButton({
+                        repo = calculatorRepo
+                        ref = calculatorCommit
+                        folder = "Calculator"
+                    }) {
+                        Text("Try SwiftUI Calculator · MIT")
+                    }
+                    OutlinedTextField(
+                        repo,
+                        { repo = it },
+                        singleLine = true,
+                        label = { Text("GitHub URL or owner/repo") },
+                    )
+                    OutlinedTextField(
+                        ref,
+                        { ref = it },
+                        singleLine = true,
+                        label = { Text("Branch, tag or commit") },
+                        placeholder = { Text("Default branch") },
+                    )
+                    OutlinedTextField(
+                        folder,
+                        { folder = it },
+                        singleLine = true,
+                        label = { Text("App folder (optional)") },
+                    )
+                    if (s.repo.isNotEmpty())
+                        Text(
+                            "This replaces ${s.repo} and its local edits. Your separate local project stays intact.",
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                }
+            },
+            dismissButton = { TextButton({ importing = false }) { Text("Cancel") } },
+            confirmButton = {
+                Button(
+                    {
+                        importing = false
+                        s.runJob("Downloading sources…") {
+                            val project = fetchProject(s.cacheDir, repo, ref, folder)
+                            s.importProject(project)
+                            "Imported ${project.sources.size} files · tap the filename to switch"
+                        }
+                    },
+                    enabled = repo.isNotBlank(),
+                ) {
+                    Text(if (s.repo.isEmpty()) "Import" else "Replace")
+                }
+            },
+        )
+}

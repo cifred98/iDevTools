@@ -1,0 +1,112 @@
+name: Build and release iDevTools
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      ANDROID_NDK_VERSION: 28.2.13676358
+      BUILD_TOOLS: 36.0.0
+      CARGO_PROFILE_RELEASE_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.5'
+          cache: false
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: ''
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zlib1g libxml2 binutils dpkg-dev
+          sdkmanager "build-tools;$BUILD_TOOLS" "ndk;$ANDROID_NDK_VERSION"
+          sdkmanager "platforms;android-37.1" || sdkmanager --channel=3 "platforms;android-37.1"
+          test -f "$ANDROID_HOME/platforms/android-37.1/android.jar"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION" >> "$GITHUB_ENV"
+          rustup target add aarch64-linux-android x86_64-linux-android
+          cargo install cargo-ndk --version 4.1.2 --locked
+      - name: Compile native libraries and prepare Studio
+        run: |
+          bin="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          "$bin/clang" --version
+          "$bin/ld.lld" --version
+          (cd native && cargo ndk -t arm64-v8a -t x86_64 --platform 34 -o ../app/src/main/jniLibs build --locked --release)
+          bash studio/prepare.sh
+          bash studio/tools/test-store.sh
+      - name: Test and assemble release
+        run: |
+          ./gradlew :app:testDebugUnitTest :app:assembleRelease -PreleaseNumber="$GITHUB_RUN_NUMBER" --build-cache --no-daemon
+          jq -e --arg version "2.0.$GITHUB_RUN_NUMBER" --argjson code "$((20000 + GITHUB_RUN_NUMBER))" '
+            .applicationId == "com.idevice.location" and
+            .elements[0].versionName == $version and .elements[0].versionCode == $code
+          ' app/build/outputs/apk/release/output-metadata.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: iDevTools-unsigned
+          path: app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: iDevTools-unsigned
+      - name: Check signing configuration
+        id: config
+        env:
+          KEYSTORE: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+        run: |
+          if [[ -z "$KEYSTORE" ]]; then
+            echo "::notice::No signing key configured. Download the unsigned APK from this run."
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: android-actions/setup-android@v3
+        if: steps.config.outputs.ready == 'true'
+        with:
+          packages: 'build-tools;36.0.0'
+      - name: Sign and verify APK
+        if: steps.config.outputs.ready == 'true'
+        env:
+          KEYSTORE: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          umask 077
+          key="$RUNNER_TEMP/release.keystore"
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$KEYSTORE" | base64 --decode > "$key"
+          export KEY_PASSWORD="${KEY_PASSWORD:-$KEYSTORE_PASSWORD}"
+          signer="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          "$signer" sign --ks "$key" --ks-key-alias "$KEY_ALIAS" --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEY_PASSWORD --out iDevTools.apk app-release-unsigned.apk
+          "$signer" verify --verbose iDevTools.apk
+          sha256sum iDevTools.apk > iDevTools.apk.sha256
+      - name: Publish GitHub release
+        if: steps.config.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v2.0.$GITHUB_RUN_NUMBER"
+          gh release create "$tag" iDevTools.apk iDevTools.apk.sha256 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "iDevTools $tag" --generate-notes

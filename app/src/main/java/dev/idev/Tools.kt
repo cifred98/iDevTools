@@ -1,0 +1,1101 @@
+package dev.idev
+
+import android.app.*
+import android.content.*
+import android.hardware.usb.*
+import android.net.nsd.*
+import android.os.*
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.*
+import org.json.*
+
+data class State(
+    val status: String = "Connect an unlocked iPhone with a data cable.",
+    val uid: String? = null,
+    val transport: String = "",
+    val name: String = "",
+    val busy: Boolean = false,
+    val installing: Boolean = false,
+    val installStatus: String = "",
+    val saved: Map<String, String> = emptyMap(),
+    val customIps: Map<String, String> = emptyMap(),
+    val nearby: Map<String, String> = emptyMap(),
+    val switchTo: String? = null,
+    val setup: String? = null,
+    val task: String = "",
+    val result: String = "",
+    val recentLogs: List<String> = emptyList(),
+    val image: ByteArray? = null,
+    val file: File? = null,
+    val workspace: File? = null,
+    val meter: BackupMeter? = null,
+    val backupStatus: String = "",
+    val reports: Map<String, Any> = emptyMap(),
+    val elapsed: Int = 0,
+    val routePosition: String? = null,
+    val paused: Boolean = false,
+    val info: String = "",
+    val idle: Int = 10,
+)
+
+fun display(v: Any): String =
+    when (v) {
+            is JSONObject -> v.keys().asSequence().joinToString("\n\n") { "$it  ·  ${v.opt(it)}" }
+            is JSONArray -> (0 until v.length()).joinToString("\n\n") { v.optString(it) }
+            else -> v.toString()
+        }
+        .ifBlank { "No entries returned" }
+        .take(180000)
+
+fun batterySummary(v: Any): String {
+    val root = v as? JSONObject ?: return display(v)
+    val d = root.optJSONObject("IORegistry") ?: root
+    val details = d.optJSONObject("BatteryData")
+    fun read(key: String) = d.opt(key) ?: details?.opt(key)
+    val current = read("NominalChargeCapacity")?.toString()?.toDoubleOrNull()
+    val design = read("DesignCapacity")?.toString()?.toDoubleOrNull()
+    return buildString {
+        read("CurrentCapacity")?.let { appendLine("Charge   $it%") }
+        read("IsCharging")?.let { appendLine("Charging   $it") }
+        read("CycleCount")?.let { appendLine("Cycles   $it") }
+        if (current != null && design != null && design > 0)
+            appendLine("Estimated capacity   %.1f%% of design".format(current * 100 / design))
+        read("Temperature")?.toString()?.toDoubleOrNull()?.let {
+            appendLine("Temperature   %.1f °C".format(it / 100))
+        }
+        appendLine("\nRegistry details\n")
+        append(display(v))
+    }
+}
+
+class Tools : Application(), dev.idev.studio.StudioHost {
+    override val studio by lazy { dev.idev.studio.Studio(this) }
+    val draft = RouteDraft()
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    val state = MutableStateFlow(State())
+    override val studioDevice = state.map { it.uid }.distinctUntilChanged()
+    val prefs by lazy { getSharedPreferences("settings", 0) }
+    private val usb by lazy { getSystemService(UsbManager::class.java)!! }
+    private val vault by lazy { Vault(this) }
+    private var link: Link? = null
+    private var candidate: Link? = null
+    private var connecting = false
+    private var pendingUsb = false
+    private var operation = 0L
+    private var ticket = 0L
+    val savedBackups by lazy { File(noBackupFilesDir, "device-library") }
+    private val backupRoot by lazy { File(noBackupFilesDir, "browse-session") }
+    private var task: Job? = null
+    private var route: Route? = null
+    private var background: Job? = null
+    private var lastUid: String? = null
+    private var idle = false
+    private val known = ConcurrentHashMap<String, String>()
+    private val grant by lazy { "$packageName.USB" }
+    private val receiver =
+        object : BroadcastReceiver() {
+            override fun onReceive(c: Context, i: Intent) {
+                val device =
+                    i.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java) ?: return
+                if (device.vendorId != 1452) return
+                when (i.action) {
+                    UsbManager.ACTION_USB_DEVICE_DETACHED -> {
+                        if (link?.usbId == device.deviceId) {
+                            disconnect()
+                            reconnect()
+                        }
+                        if (candidate?.usbId == device.deviceId) cancelSwitch()
+                    }
+                    grant ->
+                        if (usb.hasPermission(device)) connectUsb(device)
+                        else message("USB permission declined. Tap Connect to retry.")
+                    UsbManager.ACTION_USB_DEVICE_ATTACHED -> scan()
+                }
+            }
+        }
+
+    override fun onCreate() {
+        super.onCreate()
+        // Moving between the dashboard and Studio keeps the same device session active.
+        registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
+            private var visible = 0
+            override fun onActivityStarted(activity: Activity) {
+                if (visible++ == 0) foreground()
+            }
+            override fun onActivityStopped(activity: Activity) {
+                if (--visible == 0) background()
+            }
+            override fun onActivityCreated(activity: Activity, state: Bundle?) {}
+            override fun onActivityResumed(activity: Activity) {}
+            override fun onActivityPaused(activity: Activity) {}
+            override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) {}
+            override fun onActivityDestroyed(activity: Activity) {}
+        })
+        val oldSession = File(noBackupFilesDir, "browse-session")
+        if (oldSession.exists()) {
+            val stale = File(noBackupFilesDir, "expired-" + java.util.UUID.randomUUID())
+            oldSession.renameTo(stale)
+        }
+        val interrupted = savedBackups.listFiles()?.filter { it.cachedDevice() == null }
+        scope.launch(Dispatchers.IO) {
+            interrupted?.forEach { it.deleteRecursively() }
+            noBackupFilesDir
+                .listFiles()
+                ?.filter { it.name.startsWith("expired-") }
+                ?.forEach { it.deleteRecursively() }
+        }
+        File(cacheDir, "documents").deleteRecursively()
+
+        runCatching {
+            android.net.http.HttpResponseCache.install(
+                java.io.File(cacheDir, "map"),
+                32L * 1024 * 1024,
+            )
+        }
+        lastUid = prefs.getString("last", null)
+        val saved = vault.devices()
+        state.value = State(
+            saved = saved,
+            customIps = saved.keys.mapNotNull { uid ->
+                prefs.getString("ip.$uid", null)?.let { uid to it }
+            }.toMap(),
+            idle = prefs.getInt("idle", 10),
+        )
+        registerReceiver(
+            receiver,
+            IntentFilter().apply {
+                addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
+                addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
+            },
+            RECEIVER_EXPORTED,
+        )
+        registerReceiver(receiver, IntentFilter(grant), RECEIVER_NOT_EXPORTED)
+        startDiscovery()
+        // A direct connection needs retries even when multicast discovery is unavailable.
+        scope.launch {
+            while (isActive) {
+                delay(12000)
+                val l = link
+                if (l == null) reconnect()
+                else if (l.mux == null && runCatching { l.call("info") }.isFailure && link === l) {
+                    disconnect()
+                    reconnect()
+                }
+            }
+        }
+    }
+
+    fun message(text: String) {
+        state.update { it.copy(status = text) }
+        android.util.Log.i("iDevTools", "Status changed: " + text.substringBefore(" • ").take(55))
+    }
+
+    fun scan() {
+        idle = false
+        val d = usb.deviceList.values.firstOrNull { it.vendorId == 1452 }
+        if (d == null) {
+            message("No Apple USB device found. Check the cable and unlock the iPhone.")
+            reconnect()
+            return
+        }
+        if (usb.hasPermission(d)) connectUsb(d)
+        else {
+            message("Allow USB access on this phone.")
+            usb.requestPermission(
+                d,
+                PendingIntent.getBroadcast(
+                    this,
+                    1,
+                    Intent(grant).setPackage(packageName),
+                    PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                ),
+            )
+        }
+    }
+
+    private fun connectUsb(d: UsbDevice) {
+        if (connecting) {
+            pendingUsb = true
+            return
+        }
+        if (link?.usbId == d.deviceId) {
+            checkSetup()
+            return
+        }
+        connect(true) {
+            val m = Mux(usb, d)
+            try {
+                m.start(d)
+                Link(m, usbId = d.deviceId)
+            } catch (e: Exception) {
+                m.close()
+                throw e
+            }
+        }
+    }
+
+    fun setDeviceIp(uid: String, ip: String?) {
+        if (uid !in state.value.saved || (ip != null && !validDeviceIp(ip))) return
+        val previous = state.value.customIps[uid]
+        if (previous != null) known.remove(uid, previous)
+        prefs.edit().putString("ip.$uid", ip).apply()
+        state.update {
+            it.copy(customIps = if (ip == null) it.customIps - uid else it.customIps + (uid to ip))
+        }
+        nextAddress = 0
+        if (ip != null && !(link?.uid == uid && link?.mux != null)) wifi(ip, uid)
+    }
+
+    fun wifi(address: String, uid: String? = lastUid) {
+        idle = false
+        if (connecting) {
+            message("Connection in progress. Retry when it finishes.")
+            return
+        }
+        connect(true) { Link(address = address).also { it.uid = uid.orEmpty() } }
+    }
+
+    private fun connect(explicit: Boolean, make: () -> Link) {
+        if (connecting || candidate != null) return
+        connecting = true
+        scope.launch {
+            var next: Link? = null
+            try {
+                message("Identifying iPhone…")
+                val n = withContext(Dispatchers.IO) { make() }
+                next = n
+                if (n.mux != null) n.identify()
+                else n.uid = n.uid.ifEmpty { lastUid ?: error("Pair this iPhone via USB first") }
+                android.util.Log.i("iDevTools", "Identity received")
+
+                when (choose(lastUid, n.uid, n.mux != null, explicit)) {
+                    Choice.IGNORE -> message("Select a paired iPhone from nearby devices.")
+                    Choice.ASK -> {
+                        candidate = n
+                        state.update {
+                            it.copy(switchTo = it.saved[n.uid] ?: ("iPhone • " + n.uid.takeLast(4)))
+                        }
+                    }
+                    Choice.CONNECT -> activate(n)
+                }
+            } catch (e: Exception) {
+                if (next?.mux == null) lastUid?.let { known.remove(it) }
+                message("Connection failed • ${e.message}")
+            } finally {
+                if (next !== link && next !== candidate) next?.close()
+                connecting = false
+                if (pendingUsb) {
+                    pendingUsb = false
+                    scan()
+                }
+            }
+        }
+    }
+
+    fun cancelSwitch() {
+        candidate?.close()
+        candidate = null
+        state.update { it.copy(switchTo = null, status = "Kept current device") }
+    }
+
+    fun switch() {
+        val n = candidate ?: return
+        candidate = null
+        state.update { it.copy(switchTo = null) }
+        stop()
+        scope.launch {
+            try {
+                activate(n)
+            } catch (e: Exception) {
+                n.close()
+                message("Switch failed • ${e.message}")
+            }
+        }
+    }
+
+    private suspend fun activate(n: Link) {
+        message(
+            if (n.mux == null) "Checking saved pairing…"
+            else "Unlock the iPhone and tap Trust if asked."
+        )
+        val info = n.authenticate(vault)
+        android.util.Log.i("iDevTools", "Authenticated")
+        if (n.mux == null && n.address in networkOptions(state.value.customIps[n.uid], state.value.nearby.values))
+            known[n.uid] = n.address
+        touches.clear()
+        val name = info.optString("DeviceName", "iPhone")
+        vault.name(n.uid, name)
+        if (lastUid != null && lastUid != n.uid) closeWorkspace()
+        val old = link
+        link = n
+        old?.close()
+        if (old != null) scope.launch { runCatching { old.call("reset") } }
+        lastUid = n.uid
+        prefs.edit().putString("last", n.uid).apply()
+        state.update {
+            it.copy(
+                saved = vault.devices(),
+                uid = n.uid,
+                name = name,
+                transport = when {
+                    n.mux != null -> "USB"
+                    n.address == it.customIps[n.uid] -> "Direct IP"
+                    else -> "Wi-Fi"
+                },
+                status = "Connected",
+                info = display(info),
+                reports = mapOf("info" to info),
+                recentLogs = emptyList(),
+                result = "",
+                image = null,
+                file = null,
+                busy = false,
+            )
+        }
+        if (n.mux != null)
+            runCatching { n.call("wireless") }
+                .onFailure { message("USB connected • Wireless setup needs attention") }
+        if (link === n) {
+            if (prefs.getBoolean("clear." + n.uid, false)) clearLocation(n)
+            checkSetup()
+        }
+    }
+
+    fun checkSetup() {
+        val l = link ?: return
+        scope.launch {
+            val result =
+                runCatching {
+                        val mode = runCatching { l.call("mode") as JSONObject }.getOrNull()
+                        if (mode?.optBoolean("Developer Mode") == false) {
+                            if (l.mux != null) l.call("reveal")
+                            "Enable Developer Mode in Settings → Privacy & Security on the iPhone. Restart and confirm, then reconnect."
+                        } else {
+                            val services = l.call("services") as JSONArray
+                            val names = services.toString()
+                            when {
+                                !names.contains("dtservicehub") ->
+                                    "Developer services aren't ready. Check Developer Mode and the developer image."
+                                !names.contains("com.apple.coredevice.displayservice") ->
+                                    "Screen control needs a compatible developer image. Open Developer Mode and choose Prepare developer image. Other tools may already work."
+                                else -> null
+                            }
+                        }
+                    }
+                    .getOrElse {
+                        "Developer services unavailable. Unlock the iPhone and retry. ${it.message}"
+                    }
+            if (l === link)
+                state.update {
+                    it.copy(
+                        setup = result,
+                        status = if (result == null) "Developer services ready" else "Partial setup",
+                    )
+                }
+        }
+    }
+
+    fun disconnect() {
+        touches.clear()
+        val old = link
+        link = null
+        old?.close()
+        if (old != null) scope.launch { runCatching { old.call("reset") } }
+        state.update {
+            it.copy(
+                uid = null,
+                transport = "",
+                busy = false,
+                status = "Connection lost",
+                reports = emptyMap(),
+                recentLogs = emptyList(),
+                info = "",
+                image = null,
+                file = null,
+                result = "",
+                setup = null,
+            )
+        }
+    }
+
+    fun forget(uid: String) {
+        if (uid == lastUid) {
+            closeWorkspace()
+            stop()
+            disconnect()
+            lastUid = null
+            prefs.edit().remove("last").apply()
+        }
+        prefs.edit().remove("clear." + uid).apply()
+        setDeviceIp(uid, null)
+        vault.forget(uid)
+        known.remove(uid)
+        state.update {
+            it.copy(saved = vault.devices(), name = if (lastUid == null) "" else it.name)
+        }
+    }
+
+    private var nextAddress = 0
+
+    private fun reconnect() {
+        if (idle || link != null || connecting) return
+        val target = lastUid ?: return
+        val options = networkOptions(state.value.customIps[target], state.value.nearby.values)
+        if (options.isEmpty()) return
+        val ip = known[target]?.takeIf { it in options } ?: options[nextAddress.mod(options.size)]
+        nextAddress = options.indexOf(ip) + 1
+        connect(false) { Link(address = ip) }
+    }
+
+    private var discovering = false
+
+    fun startDiscovery() {
+        if (
+            discovering ||
+                (Build.VERSION.SDK_INT >= 37 &&
+                    checkSelfPermission("android.permission.ACCESS_LOCAL_NETWORK") !=
+                        android.content.pm.PackageManager.PERMISSION_GRANTED)
+        )
+            return
+        discovering = true
+        val nsd = getSystemService(NsdManager::class.java)!!
+        runCatching {
+            nsd.discoverServices(
+                "_apple-mobdev2._tcp.",
+                NsdManager.PROTOCOL_DNS_SD,
+                object : NsdManager.DiscoveryListener {
+                    override fun onDiscoveryStarted(s: String) {}
+
+                    override fun onDiscoveryStopped(s: String) {}
+
+                    override fun onStartDiscoveryFailed(s: String, e: Int) {
+                        message("Discovery unavailable. Use a saved IP or USB.")
+                    }
+
+                    override fun onStopDiscoveryFailed(s: String, e: Int) {}
+
+                    override fun onServiceLost(s: NsdServiceInfo) {
+                        val ip = state.value.nearby[s.serviceName]
+                        state.update { it.copy(nearby = it.nearby - s.serviceName) }
+                        if (ip != null) known.values.removeAll { it == ip }
+                    }
+
+                    override fun onServiceFound(s: NsdServiceInfo) {
+                        nsd.resolveService(
+                            s,
+                            object : NsdManager.ResolveListener {
+                                override fun onResolveFailed(i: NsdServiceInfo, e: Int) {}
+
+                                override fun onServiceResolved(i: NsdServiceInfo) {
+                                    val ip =
+                                        i.hostAddresses
+                                            .firstOrNull { it is java.net.Inet4Address }
+                                            ?.hostAddress ?: return
+                                    state.update {
+                                        it.copy(nearby = it.nearby + (i.serviceName to ip))
+                                    }
+                                    scope.launch { reconnect() }
+                                }
+                            },
+                        )
+                    }
+                },
+            )
+        }
+
+    }
+
+    fun clearResult() {
+        ticket++
+        state.value.file?.delete()
+        state.update { it.copy(result = "", file = null, image = null) }
+    }
+
+    // Panel reads belong to the visible screen. Keep cached results visible during refresh.
+    suspend fun refreshPanel(page: Int) {
+        val l = link ?: return
+        val commands =
+            when (page) {
+                -1 -> listOf("battery")
+                0 -> listOf("info")
+                1 -> listOf("battery")
+                2 -> listOf("mode", "ddi", "images", "services")
+                3 -> listOf("crashes", "diagnostics")
+                4 -> listOf("apps")
+                5 -> listOf("monitor", "processes")
+                8 -> listOf("browse")
+                else -> return
+            }
+        var first = true
+        var samples = 0
+        while (l === link && currentCoroutineContext().isActive) {
+            for (cmd in commands) {
+                if (!first && cmd == "processes" && ++samples % 5 != 0) continue
+                if (l !== link || state.value.task.isNotEmpty()) return
+                state.first { !it.busy }
+                if (l !== link || state.value.task.isNotEmpty()) return
+                val version = operation
+                val old = state.value.reports[cmd]
+                if (cmd == "browse" && old != null) continue
+                try {
+                    val value = l.call(cmd, if (cmd == "browse") "/" else "")
+                    if (l === link && version == operation && state.value.task.isEmpty()) {
+                        state.update {
+                            it.copy(
+                                reports = it.reports + (cmd to value),
+                                info = if (cmd == "info") display(value) else it.info,
+                            )
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (page >= 0 && l === link && version == operation && old == null)
+                        message("Unable to read $cmd • ${e.message}")
+                    if (cmd == "monitor") return
+                }
+            }
+            first = false
+            delay(
+                when (page) {
+                    5 -> 1500L
+                    1,
+                    -1 -> 30000L
+                    else -> return
+                }
+            )
+        }
+    }
+
+    fun installIpa(uri: android.net.Uri, expected: String) {
+        val active = link
+        if (active == null || active.uid != expected || state.value.busy || state.value.installing ||
+            state.value.task.isNotEmpty() || uri.scheme != "content") {
+            state.update { it.copy(installStatus = "Device or file unavailable. Choose the IPA again.") }
+            return
+        }
+        val destination = state.value.name
+        state.update { it.copy(installing = true, busy = true, installStatus = "Checking IPA…") }
+        scope.launch {
+            val file = File(cacheDir, "install-${java.util.UUID.randomUUID()}.ipa")
+            try {
+                withContext(Dispatchers.IO) {
+                    val stream = contentResolver.openInputStream(uri) ?: error("Cannot open IPA")
+                    stream.use { input -> file.outputStream().use { input.copyTo(it, 262144) } }
+                    java.util.zip.ZipFile(file).use { zip ->
+                        val apps = zip.entries().asSequence().filter {
+                            it.name.matches(Regex("Payload/[^/]+[.]app/Info[.]plist"))
+                        }.toList()
+                        val base = apps.singleOrNull()?.name?.removeSuffix("Info.plist")
+                            ?: error("Choose an IPA with one application")
+                        require(zip.getEntry(base + "_CodeSignature/CodeResources") != null &&
+                            zip.getEntry(base + "embedded.mobileprovision") != null) {
+                            "Choose an IPA signed with a development or distribution profile"
+                        }
+                    }
+                }
+                check(link === active) { "Connection changed before installation" }
+                state.update { it.copy(installStatus = "Installing on $destination…") }
+                active.call("installIpa", data = file.path)
+                state.update { it.copy(installStatus = "Installed on $destination") }
+            } catch (e: Exception) {
+                state.update { it.copy(installStatus = "Install failed · ${e.message}") }
+            } finally {
+                file.delete()
+                state.update { it.copy(installing = false, busy = if (link === active) false else it.busy) }
+            }
+        }
+    }
+
+    fun command(cmd: String, arg: String = "", data: String = "") {
+        val l = link ?: return message("Connect your iPhone first.")
+        if (state.value.busy) return
+        if (cmd == "clear") {
+            clearLocation(l)
+            return
+        }
+        val screenTicket = ticket
+        val current = ++operation
+        val staging = if (cmd == "pull") scratch() else if (cmd == "push") File(data) else null
+        val transfer = cmd == "pull" || cmd == "push"
+        if (transfer && task == null) {
+            state.update { it.copy(task = cmd) }
+            startForegroundService(Intent(this, Work::class.java))
+        }
+        state.update {
+            it.copy(
+                busy = true,
+                status = "Requesting $cmd…",
+                reports = if (cmd == "report") it.reports - "report" else it.reports,
+            )
+        }
+        scope.launch {
+            try {
+                val param =
+                    if (cmd == "install" && !(l.call("ddi") as JSONObject).optBoolean("Installed"))
+                        prepareImage(this@Tools) { message(it) }
+                    else arg
+                check(l === link)
+                val v = l.call(cmd, param, staging?.path ?: data)
+                if (l === link && current == operation && screenTicket == ticket) {
+                    publish(cmd, v)
+                    if (cmd == "push") {
+                        val listing = l.call("browse", arg)
+                        if (l === link && current == operation && screenTicket == ticket)
+                            publish("browse", listing)
+                    }
+                }
+                if (cmd == "install" && l === link) checkSetup()
+            } catch (e: Exception) {
+                if (l === link) message("Unable to run $cmd • ${e.message}")
+            } finally {
+                if (l === link && current == operation) state.update { it.copy(busy = false) }
+                if (staging != null && state.value.file != staging) staging.delete()
+                if (transfer && state.value.task == cmd) {
+                    state.update { it.copy(task = "") }
+                    stopService(Intent(this@Tools, Work::class.java))
+                }
+            }
+        }
+    }
+
+    private fun publish(cmd: String, v: Any) {
+        if (cmd == "browse") state.value.file?.delete()
+        state.update { old ->
+            val s =
+                if (
+                    cmd in
+                        setOf(
+                            "info",
+                            "battery",
+                            "apps",
+                            "processes",
+                            "monitor",
+                            "browse",
+                            "crashes",
+                            "diagnostics",
+                            "services",
+                            "mode",
+                            "ddi",
+                            "images",
+                            "report",
+                            "logs",
+                        )
+                )
+                    old.copy(
+                        reports = old.reports + (cmd to v),
+                        info = if (cmd == "info") display(v) else old.info,
+                        file = if (cmd == "browse") null else old.file,
+                    )
+                else old
+            when (cmd) {
+                "screen" ->
+                    s.copy(
+                        image = (v as JSONObject).getString("image").bytes64(),
+                        status = "Frame received",
+                    )
+                "pull" ->
+                    s.copy(
+                        file = File((v as JSONObject).getString("file")),
+                        status = "Ready to save",
+                    )
+                "touch",
+                "type",
+                "key" -> s.copy(status = "Input sent")
+                "gps",
+                "clear",
+                "launch",
+                "close",
+                "push",
+                "reveal",
+                "restart",
+                "shutdown" -> s.copy(status = display(v), result = display(v))
+                "logs" -> {
+                    val batch = v as JSONArray
+                    val lines =
+                        (0 until batch.length()).map { batch.optString(it).trim().take(4096) }
+                    val recent = (s.recentLogs + lines).takeLast(300)
+                    s.copy(
+                        recentLogs = recent,
+                        result = recent.joinToString("\n").takeLast(40000),
+                        status = "Connected",
+                    )
+                }
+                "battery" -> s.copy(result = batterySummary(v), status = "Battery data received")
+                else -> s.copy(result = display(v), status = "Connected")
+            }
+        }
+    }
+
+    private val touches = TouchQueue()
+    private var sending = false
+
+    // Keep press and release transitions, coalescing intermediate moves if transport is slow.
+    fun pointer(x: Int, y: Int, phase: Phase) {
+        val active = link ?: return
+        if (phase != Phase.UP && state.value.task != "screen") return
+        touches.offer(Pointer(active.id, x, y, phase))
+        if (sending) return
+        sending = true
+        scope.launch {
+            try {
+                while (true) {
+                    val p = touches.next() ?: break
+                    val dest = link ?: break
+                    if (dest.id != p.session) continue
+                    try {
+                        dest.call(
+                            "touch",
+                            listOf(p.x, p.y, if (p.phase == Phase.UP) 0 else 1).toString(),
+                        )
+                    } catch (e: Exception) {
+                        if (link === dest) message("Unable to send touch • ${e.message}")
+                    }
+                }
+            } finally {
+                sending = false
+            }
+        }
+    }
+
+    private val videoLock = kotlinx.coroutines.sync.Mutex()
+
+    suspend fun stream(surface: android.view.Surface, size: (Int, Int) -> Unit, frame: () -> Unit) {
+        videoLock.lock()
+        try {
+            val active = link ?: error("Connect the iPhone")
+            renderVideo(active, surface, size, frame)
+        } finally {
+            videoLock.unlock()
+        }
+    }
+
+    suspend fun saveAppDocument(
+        domain: String,
+        path: String,
+        original: File,
+        updated: File,
+        device: String,
+    ) {
+        val l = checkNotNull(link) { "Connect the iPhone first." }
+        check(l.uid == device && !state.value.busy) { "Device changed or busy. Reopen this file." }
+        val bundle = checkNotNull(domain.appId())
+        val params =
+            JSONObject().put("bundle", bundle).put("old", original.path).put("new", updated.path)
+        l.call("appReplace", path, params.toString())
+    }
+
+    suspend fun replaceDocument(path: String, original: File, updated: File) {
+        val l = checkNotNull(link)
+        check(state.value.file === original && !state.value.busy)
+        val data =
+            withContext(Dispatchers.Default) {
+                JSONObject().put("old", original.path).put("new", updated.path).toString()
+            }
+        check(l === link)
+        try {
+            l.call("replace", path, data)
+        } catch (e: Exception) {
+            updated.delete()
+            throw e
+        }
+        if (l !== link || state.value.file !== original) {
+            updated.delete()
+            return
+        }
+        original.delete()
+        state.update {
+            val info =
+                JSONObject((it.reports["browse"] as JSONObject).toString())
+                    .put("size", updated.length())
+                    .put("modified", "Just saved")
+            it.copy(file = updated, status = "Saved", reports = it.reports + ("browse" to info))
+        }
+    }
+
+    suspend fun viewerFrame(): android.graphics.Bitmap {
+        val active = link ?: error("Disconnected")
+        check(state.value.task == "screen")
+        val image =
+            withContext(Dispatchers.IO) {
+                val bytes = (active.call("screen") as JSONObject).getString("image").bytes64()
+                checkNotNull(android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size))
+            }
+        check(active === link && state.value.task == "screen")
+        return image
+    }
+
+    fun startDisplay() {
+        if (link == null) return message("Connect your iPhone first.")
+        if (state.value.task.isNotEmpty()) return message("Stop the current task first.")
+        clearResult()
+        state.update { it.copy(task = "screen", status = "Starting display") }
+    }
+
+    fun loop(cmd: String, points: List<String> = emptyList()) {
+        require(cmd in setOf("gps", "logs", "monitor"))
+        val uid = link?.uid ?: return message("Connect your iPhone first.")
+        if (task != null || state.value.task.isNotEmpty())
+            return message("Stop the current task first.")
+        val r = if (points.isNotEmpty()) Route(points) else null
+        route = r
+        state.update { it.copy(task = cmd, paused = false, elapsed = 0, routePosition = null) }
+        startForegroundService(Intent(this, Work::class.java))
+        task =
+            scope.launch(start = CoroutineStart.LAZY) {
+                var previous: Link? = null
+                try {
+                    while (isActive && lastUid == uid) {
+                        if (r != null && state.value.paused) {
+                            delay(200)
+                            continue
+                        }
+                        val start = SystemClock.elapsedRealtime()
+                        val l = link
+                        if (l == null) {
+                            delay(500)
+                            continue
+                        }
+                        if (previous != null && previous !== l) r?.reconnect()
+                        previous = l
+                        val arg = r?.current() ?: if (r != null) break else ""
+                        val v =
+                            try {
+                                l.call(cmd, arg)
+                            } catch (e: Exception) {
+                                if (link !== l) continue else throw e
+                            }
+                        ensureActive()
+                        if (l !== link) continue
+                        r?.accepted()
+                        if (r != null)
+                            state.update { it.copy(routePosition = arg, elapsed = r.next - 1) }
+                        publish(cmd, v)
+                        delay(
+                            if (r == null) 1000L
+                            else (1000L - SystemClock.elapsedRealtime() + start).coerceAtLeast(0L)
+                        )
+                    }
+                } catch (e: Exception) {
+                    if (isActive) message("Task stopped • ${e.message}")
+                } finally {
+                    if (task === coroutineContext[Job]) stop()
+                }
+            }
+
+        task?.start()
+    }
+
+    private fun clearLocation(l: Link) {
+        val key = "clear." + l.uid
+        prefs.edit().putBoolean(key, true).apply()
+        scope.launch {
+            try {
+                val v = l.call("clear")
+                prefs.edit().remove(key).apply()
+                if (link === l) publish("clear", v)
+            } catch (e: Exception) {
+                if (link === l)
+                    message("Restoration unconfirmed. Reconnect or retry Restore real location.")
+            }
+        }
+    }
+
+    fun openCache(dir: File) {
+        if (state.value.task.isNotEmpty() || state.value.workspace != null) return
+        val root = dir.parentFile?.parentFile ?: return
+        if (root.parentFile == savedBackups && root.cachedDevice() == dir)
+            state.update { it.copy(workspace = dir, backupStatus = "") }
+    }
+
+    private fun closeWorkspace() {
+        val root = state.value.workspace?.parentFile?.parentFile ?: return
+        clearWorkspace(root.parentFile != savedBackups)
+    }
+
+    fun clearWorkspace(remove: Boolean = true) {
+        if (state.value.task == "backup") return
+        val old = state.value.workspace ?: return
+        val root = old.parentFile!!.parentFile!!
+        if (remove) File(root, "ready").delete()
+        state.update { it.copy(workspace = null, backupStatus = "") }
+        if (remove) scope.launch(Dispatchers.IO) { root.deleteRecursively() }
+    }
+
+    fun collectBackup(skip: Boolean, keep: Boolean = false, previous: File? = null) {
+        val l = link ?: return message("Connect your iPhone first.")
+        if (state.value.busy || state.value.task.isNotEmpty() || state.value.workspace != previous)
+            return
+        if (keep && skip) return
+        val root =
+            if (previous != null) {
+                val cached = previous.parentFile!!.parentFile!!
+                if (
+                    !keep ||
+                        previous.name != l.uid ||
+                        cached.parentFile != savedBackups ||
+                        cached.cachedDevice() != previous
+                )
+                    return
+                cached
+            } else
+                File(if (keep) savedBackups else backupRoot, java.util.UUID.randomUUID().toString())
+        root.mkdirs()
+        File(root, "progress").delete()
+        File(root, "cancel").delete()
+        val cancel = File(root, "cancel")
+        cancellation = cancel
+        state.update {
+            it.copy(
+                task = "backup",
+                workspace = null,
+                meter = null,
+                backupStatus = "iPhone is preparing the backup",
+            )
+        }
+        startForegroundService(Intent(this, Work::class.java))
+        task =
+            scope.launch(start = CoroutineStart.LAZY) {
+                var success = false
+                val progress = launch {
+                    while (isActive) {
+                        delay(1000)
+                        if (l !== link) cancel.createNewFile()
+                        val meter =
+                            withContext(Dispatchers.IO) {
+                                runCatching { BackupMeter.parse(File(root, "progress").readText()) }
+                                    .getOrNull()
+                            }
+                        if (meter != null && !cancel.exists())
+                            state.update {
+                                it.copy(backupStatus = "Transferring files", meter = meter)
+                            }
+                    }
+                }
+                try {
+                    l.call("backup", root.path, if (skip) "filter" else "all")
+                    progress.cancel()
+                    check(!cancel.exists() && l === link)
+                    val dir = File(root, "transfer/" + l.uid)
+                    state.update {
+                        it.copy(meter = null, backupStatus = "Preparing searchable index…")
+                    }
+                    if (skip) withContext(Dispatchers.IO) { filterWorkspace(dir, cancel) }
+                    check(!cancel.exists() && l === link)
+                    if (keep) check(File(root, "ready").createNewFile())
+                    state.update { it.copy(workspace = dir, backupStatus = "") }
+                    success = true
+                } catch (e: Exception) {
+                    state.update {
+                        it.copy(
+                            backupStatus =
+                                if (cancel.exists()) "Transfer cancelled"
+                                else "Backup unavailable · ${e.message}"
+                        )
+                    }
+                } finally {
+                    progress.cancel()
+                    if (!success && !File(root, "ready").exists())
+                        withContext(Dispatchers.IO) { root.deleteRecursively() }
+                    cancellation = null
+                    task = null
+                    state.update { it.copy(task = "", meter = null) }
+                    stopService(Intent(this@Tools, Work::class.java))
+                }
+            }
+        task?.start()
+    }
+
+    private var cancellation: File? = null
+
+    fun stop() {
+        cancellation?.let {
+            it.createNewFile()
+            state.update { v -> v.copy(backupStatus = "Stopping transfer…") }
+            return
+        }
+        if (state.value.task in listOf("pull", "push")) {
+            operation++
+            state.update {
+                it.copy(
+                    busy = false,
+                    status = "Transfer interrupted. Verify the destination before retrying.",
+                )
+            }
+            disconnect()
+        }
+        val clear = route != null
+        route?.stop()
+        route = null
+        val old = task
+        task = null
+        old?.cancel()
+        stopService(Intent(this, Work::class.java))
+        state.update { it.copy(task = "") }
+        if (clear) {
+            val active = link
+            if (active == null) {
+                lastUid?.let { prefs.edit().putBoolean("clear." + it, true).apply() }
+                message("Route stopped. Reconnect to clear simulated location.")
+            } else clearLocation(active)
+        }
+    }
+
+    fun foreground() {
+        background?.cancel()
+        idle = false
+        reconnect()
+    }
+
+    fun background() {
+        if (state.value.task == "screen") stop()
+        background =
+            scope.launch {
+                while (isActive) {
+                    delay(state.value.idle * 60000L)
+                    if (task == null && !state.value.busy) {
+                        idle = true
+                        disconnect()
+                        message("Idle. Tap Connect to resume.")
+                        break
+                    }
+                }
+            }
+    }
+}
+
+class Work : Service() {
+    override fun onBind(intent: Intent?) = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val tools = application as Tools
+        if (intent?.action == "stop") {
+            tools.stop()
+            return START_NOT_STICKY
+        }
+        val channel = "connected"
+        getSystemService(NotificationManager::class.java)!!.createNotificationChannel(
+            NotificationChannel(channel, "Active tools", NotificationManager.IMPORTANCE_LOW)
+        )
+        val stop =
+            PendingIntent.getService(
+                this,
+                0,
+                Intent(this, Work::class.java).setAction("stop"),
+                PendingIntent.FLAG_IMMUTABLE,
+            )
+        startForeground(
+            17,
+            Notification.Builder(this, channel)
+                .setSmallIcon(android.R.drawable.stat_notify_sync)
+                .setContentTitle("iDevTools · " + tools.state.value.task)
+                .setContentText(tools.state.value.name)
+                .setOngoing(true)
+                .addAction(Notification.Action.Builder(null, "Stop", stop).build())
+                .build(),
+        )
+        return START_NOT_STICKY
+    }
+}

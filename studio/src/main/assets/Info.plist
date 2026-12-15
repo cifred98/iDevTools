@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>Pocket</string>
+<key>CFBundleIdentifier</key><string>dev.idev.Pocket</string>
+<key>CFBundleName</key><string>Pocket</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>1.0</string>
+<key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
+<key>MinimumOSVersion</key><string>17.0</string>
+<key>UILaunchScreen</key><dict/>
+</dict></plist>

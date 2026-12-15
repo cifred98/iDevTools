@@ -1,0 +1,8 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <activity android:name="dev.idev.studio.Editor" android:exported="false" android:windowSoftInputMode="adjustResize"/>
+        <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.internal.studio.ipa" android:exported="false" android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/studio_output"/>
+        </provider>
+    </application>
+</manifest>

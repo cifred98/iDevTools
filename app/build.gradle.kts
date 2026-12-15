@@ -1,0 +1,59 @@
+plugins {
+    id("com.android.application") version "9.4.1"
+    id("org.jetbrains.kotlin.plugin.compose") version "2.2.10"
+}
+val releaseNumber = providers.gradleProperty("releaseNumber").orElse("0").get().toInt()
+require(releaseNumber in 0..999999)
+
+android {
+    namespace = "dev.idev"
+    compileSdk { version = release(37) { minorApiLevel = 1 } }
+    defaultConfig {
+        applicationId = "com.idevice.location"
+        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
+        minSdk = 34
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        targetSdk = 37
+        versionCode = 20000 + releaseNumber
+        versionName = "2.0.$releaseNumber"
+    }
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+        }
+    }
+    packaging.jniLibs {
+        useLegacyPackaging = true
+        // Studio executes its ARM64 tools from the extracted native library directory.
+        keepDebugSymbols += "**/*.so"
+    }
+    sourceSets["main"].jniLibs.srcDir(rootProject.file("build/studio/pack/lib"))
+    sourceSets["main"].assets.srcDir(rootProject.file("build/studio/pack/assets"))
+    buildFeatures { compose = true }
+}
+// Keep the development sandbox and its private caches separate from production upgrades.
+val studioTests = providers.gradleProperty("studioTests").isPresent
+androidComponents.onVariants(androidComponents.selector().withBuildType("debug")) {
+    it.applicationId.set(if (studioTests) "dev.idev.sandbox" else "dev.idev")
+}
+
+dependencies {
+    implementation(project(":studio"))
+    implementation(platform("androidx.compose:compose-bom:2026.02.01"))
+    implementation("androidx.compose.material:material-icons-extended-android:1.7.8")
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.activity:activity-compose:1.13.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
+    androidTestImplementation("androidx.test:runner:1.7.0")
+    androidTestImplementation("androidx.test.ext:junit:1.3.0")
+    testImplementation("junit:junit:4.13.2")
+}
+
+// An optimized, non-debuggable preview that updates only the development install.
+if (providers.gradleProperty("studioPreview").isPresent) {
+    androidComponents.onVariants(androidComponents.selector().withBuildType("release")) {
+        it.applicationId.set("dev.idev")
+    }
+}

@@ -1,0 +1,16 @@
+[package]
+name = "provision"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+isideload = { path = "../../build/studio/isideload-0.6.4", default-features=false, features=["install","tokio-mt"] }
+rustls = {version="0.23",default-features=false,features=["std","ring","tls12"]}
+tokio = { version = "1", features = ["macros","rt-multi-thread","time"] }
+serde_json = "1"
+rootcause = "0.13"
+base64 = "0.22"
+
+[profile.release]
+strip = true
+opt-level = "s"
