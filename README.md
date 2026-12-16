@@ -2,6 +2,14 @@
 
 Standalone Android developer tools for a paired iPhone. The app supports arm64 and x86-64 on Android 14 or newer. Release builds use the application ID `com.idevice.location`. Debug builds use dev.idev and have separate settings. It needs USB host support for initial pairing. Normal use requires neither root nor a computer.
 
+## Install Nightly
+
+[![Add iDevTools Nightly to Obtainium](https://img.shields.io/badge/Add_to_Obtainium-323D55?style=for-the-badge&logo=android&logoColor=white)](https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22com.idevice.location.nightly%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2Fcifred98%2FiDevTools%22%2C%22author%22%3A%22cifred98%22%2C%22name%22%3A%22iDevTools%20Nightly%22%2C%22additionalSettings%22%3A%22%7B%5C%22includePrereleases%5C%22%3Atrue%2C%5C%22fallbackToOlderReleases%5C%22%3Atrue%2C%5C%22verifyLatestTag%5C%22%3Afalse%2C%5C%22sortMethodChoice%5C%22%3A%5C%22date%5C%22%2C%5C%22versionDetection%5C%22%3Atrue%2C%5C%22releaseTitleAsVersion%5C%22%3Atrue%2C%5C%22versionExtractionRegEx%5C%22%3A%5C%22%5B0-9%5D%2B%5C%5C%5C%5C.%5B0-9%5D%2B%5C%5C%5C%5C.%5B0-9%5D%2B-nightly%5C%5C%5C%5C.%5B0-9%5D%2B%5C%22%2C%5C%22apkFilterRegEx%5C%22%3A%5C%22%5EiDevTools-nightly%5C%5C%5C%5C.apk%24%5C%22%7D%22%7D)
+
+Open the button on Android with [Obtainium](https://github.com/ImranR98/Obtainium) installed, then confirm **Add**. For a private repository, first configure a GitHub token in Obtainium with read access to this repository’s contents.
+
+You can also [download the full nightly APK](https://github.com/cifred98/iDevTools/releases/download/nightly/iDevTools-nightly.apk) directly. Nightly includes Developer Studio and installs alongside stable.
+
 ## Developer Studio
 
 [Developer Studio](studio/README.md) is built into iDevTools. On ARM64 Android phones, open Developer Studio on the dashboard to import Swift, Objective-C and C projects from GitHub, edit, compile, sign and install them. You can also install an existing signed IPA on either supported architecture. The iPhone SDK is extracted locally from an Apple Xcode archive you provide.
