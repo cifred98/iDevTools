@@ -271,7 +271,7 @@ fun Console(t: Tools) {
                         (s.busy && !s.status.startsWith("Requesting") ||
                             s.status in
                                 listOf(
-                                    "Folder created", "File created", "Uploaded", "Renamed", "Moved", "Deleted",
+                                    "Folder created", "File created", "File exported", "Uploaded", "Renamed", "Moved", "Deleted",
                                     "Change saved. Refresh the folder to see it.",
                                     "Simulated",
                                     "Real location restored",
@@ -292,13 +292,17 @@ fun Console(t: Tools) {
                         Text(
                             if (s.task == "backup") s.backupStatus
                             else "Active · " + (target?.let { toolNames[it] } ?: s.task),
-                            Modifier.weight(1f).clickable(
-                                enabled = target != null && page != target
-                            ) {
-                                go(target!!)
-                            },
+                            Modifier.weight(1f),
                             color = Mint,
                         )
+                        if (target != null && page != target) {
+                            IconButton(onClick = { go(target) }) {
+                                Icon(
+                                    Icons.Rounded.ChevronRight,
+                                    contentDescription = "Open ${toolNames[target]}",
+                                )
+                            }
+                        }
                         Action("Stop") { t.stop() }
                     }
             }

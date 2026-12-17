@@ -413,7 +413,6 @@ fun DocumentEditor(
         var saving by remember { mutableStateOf(false) }
         var processing by remember { mutableStateOf(false) }
         val busy = saving || processing
-        GuardEdits(path, dirty, busy)
         val app = domain?.appId()
         val writable =
             (origin == null || origin == device) &&
@@ -507,6 +506,8 @@ fun DocumentEditor(
                         processing = false
                     }
             }
+        val exportCopy = { export.launch(path.substringAfterLast('/')) }
+        GuardEdits(path, dirty, busy, exportCopy)
         archive?.let { ArchiveViewer(source, it) }
         if (archive == null)
             Text(
@@ -533,7 +534,7 @@ fun DocumentEditor(
                     Button({ confirm = true }, enabled = dirty && !busy && !state.busy) {
                         Text(if (saving) "Saving…" else "Save to iPhone")
                     }
-                OutlinedButton({ export.launch(path.substringAfterLast('/')) }, enabled = !busy) {
+                OutlinedButton(exportCopy, enabled = !busy) {
                     Text("Export copy")
                 }
                 if (json || plist)

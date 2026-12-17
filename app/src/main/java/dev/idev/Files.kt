@@ -109,19 +109,36 @@ private fun DeviceFiles(t: Tools, s: State) {
     if (!isFile || folder == null) return
     BackHandler { open(dir) }
     BrowserCrumbs(dir, ::open)
+    var exportPath by rememberSaveable { mutableStateOf<String?>(null) }
+    var exportFile by rememberSaveable { mutableStateOf<String?>(null) }
     val save =
         rememberLauncherForActivityResult(CreateDocument("application/octet-stream")) { uri ->
-            val data = s.file
-            if (uri != null && data != null)
-                t.scope.launch(Dispatchers.IO) {
-                    runCatching {
-                            t.contentResolver.openOutputStream(uri)!!.use { out ->
-                                data.inputStream().use { it.copyTo(out) }
+            val requestedPath = exportPath
+            val requestedFile = exportFile
+            exportPath = null
+            exportFile = null
+            if (uri != null) {
+                val current = t.state.value
+                val data = current.file
+                val currentPath = (current.reports["browse"] as? JSONObject)?.optString("path")
+                if (requestedPath == null || requestedFile == null || current.uid != s.uid ||
+                    requestedPath != currentPath || data?.absolutePath != requestedFile
+                ) {
+                    t.message("Unable to export: the file changed while choosing a destination. Export it again.")
+                } else {
+                    t.scope.launch(Dispatchers.IO) {
+                        runCatching {
+                            requireNotNull(data).inputStream().use { input ->
+                                requireNotNull(t.contentResolver.openOutputStream(uri)).use { out ->
+                                    input.copyTo(out)
+                                }
                             }
                         }
-                        .onSuccess { t.message("File exported") }
-                        .onFailure { t.message("Export failed") }
+                            .onSuccess { t.message("File exported") }
+                            .onFailure { t.message("Export failed") }
+                    }
                 }
+            }
         }
     LaunchedEffect(path, s.busy) {
         if (isFile && s.uid != null && !s.busy && s.file == null && !s.status.startsWith("Unable"))
@@ -160,7 +177,11 @@ private fun DeviceFiles(t: Tools, s: State) {
                     }
                 }
                 DocumentEditor(t, path, payload, true)
-                Button({ save.launch(path.substringAfterLast('/')) }, enabled = !s.busy) {
+                Button({
+                    exportPath = path
+                    exportFile = payload.absolutePath
+                    save.launch(path.substringAfterLast('/'))
+                }, enabled = !s.busy && exportFile == null) {
                     Icon(Icons.Rounded.Download, null)
                     Text("Export saved file")
                 }

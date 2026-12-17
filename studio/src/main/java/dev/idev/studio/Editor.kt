@@ -24,6 +24,7 @@ import androidx.compose.ui.text.font.*
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.*
 import androidx.core.content.FileProvider
+import kotlinx.coroutines.launch
 
 private val lime = Color(0xffadf681)
 private val ink = Color(0xff101311)
@@ -147,7 +148,7 @@ class Editor : ComponentActivity() {
                         fontSize = 14.sp,
                         color = if (s.error) MaterialTheme.colorScheme.error else lime,
                     )
-                    if (s.log.isNotEmpty()) TextButton({ diagnostics = true }) { Text("Log") }
+                    if (s.log.isNotEmpty()) TextButton({ diagnostics = true }) { Text("Build log") }
                 }
             when (tab) {
                 3 -> AppStoreLinks()
@@ -437,22 +438,40 @@ class Editor : ComponentActivity() {
                     }
             }
         }
-        if (diagnostics)
+        if (diagnostics) {
+            val logScroll = rememberScrollState()
+            val scope = rememberCoroutineScope()
             AlertDialog(
                 onDismissRequest = { diagnostics = false },
-                title = { Text("Build log") },
+                title = { Text("Build log", Modifier.semantics { heading() }) },
                 text = {
-                    SelectionContainer {
-                        Text(
-                            s.log,
-                            Modifier.verticalScroll(rememberScrollState()),
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 12.sp,
-                        )
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (s.status.isNotEmpty())
+                            Text(
+                                s.status,
+                                color = if (s.error) MaterialTheme.colorScheme.error else muted,
+                            )
+                        if (s.log.isEmpty()) {
+                            Text("No build output is available.")
+                        } else {
+                            TextButton(
+                                { scope.launch { logScroll.scrollTo(logScroll.maxValue) } },
+                                enabled = logScroll.canScrollForward,
+                            ) { Text("Jump to latest output") }
+                            SelectionContainer {
+                                Text(
+                                    s.log,
+                                    Modifier.heightIn(max = 360.dp).verticalScroll(logScroll),
+                                    fontFamily = FontFamily.Monospace,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                        }
                     }
                 },
                 confirmButton = { TextButton({ diagnostics = false }) { Text("Close") } },
             )
+        }
         incoming?.let { uri ->
             AlertDialog(
                 onDismissRequest = { incoming = null },

@@ -1,5 +1,10 @@
 package dev.idev
 
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 
 class DocumentExit {
@@ -15,7 +20,12 @@ fun DocumentGuard(content: @Composable () -> Unit) {
 }
 
 @Composable
-internal fun GuardEdits(path: String, dirty: Boolean, busy: Boolean) {
+internal fun GuardEdits(
+    path: String,
+    dirty: Boolean,
+    busy: Boolean,
+    exportCopy: (() -> Unit)? = null,
+) {
     val exit = LocalDocumentGuard.current
     var pending by remember { mutableStateOf<(() -> Unit)?>(null) }
     val current by rememberUpdatedState<(()->Unit)->Unit> { action ->
@@ -30,14 +40,30 @@ internal fun GuardEdits(path: String, dirty: Boolean, busy: Boolean) {
         onDispose { exit.check = { it() } }
     }
     pending?.let { leave ->
-        Confirm(
-            "Discard changes?",
-            "Your changes to ${path.substringAfterLast('/')} haven't been saved to the device.",
-            "Discard",
-            { pending = null },
-        ) {
-            pending = null
-            leave()
-        }
+        AlertDialog(
+            onDismissRequest = { pending = null },
+            title = { Text("Discard changes?") },
+            text = {
+                Text(
+                    "Your changes to ${path.substringAfterLast('/')} haven't been saved. " +
+                        if (exportCopy != null) "Export a copy to keep your edits and stay here."
+                        else "Cancel to keep editing."
+                )
+            },
+            confirmButton = {
+                FlowRow {
+                    TextButton({ pending = null }) { Text("Cancel") }
+                    if (exportCopy != null)
+                        TextButton({
+                            pending = null
+                            exportCopy()
+                        }) { Text("Export copy") }
+                    TextButton({
+                        pending = null
+                        leave()
+                    }) { Text("Discard", color = MaterialTheme.colorScheme.error) }
+                }
+            },
+        )
     }
 }

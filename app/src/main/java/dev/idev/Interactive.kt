@@ -7,6 +7,7 @@ import androidx.activity.result.contract.ActivityResultContracts.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
@@ -16,6 +17,9 @@ import androidx.compose.ui.*
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlin.math.*
@@ -348,34 +352,7 @@ fun ColumnScope.LocationPanel(
         }
     }
     val mode: @Composable () -> Unit = {
-        if (!active)
-            Row(
-                Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(24.dp)).padding(4.dp)
-            ) {
-                listOf("Single pin", "Waypoints").forEachIndexed { i, title ->
-                    val on = routing == (i == 1)
-                    Surface(
-                        onClick = { routing = i == 1 },
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(24.dp),
-                        color = if (on) Mint else Panel,
-                        contentColor = if (on) Ink else Muted,
-                    ) {
-                        Row(
-                            Modifier.heightIn(min = 42.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                if (i == 0) Icons.Rounded.Place else Icons.Rounded.Route,
-                                null,
-                                Modifier.size(18.dp),
-                            )
-                            Text("  $title", fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                }
-            }
+        if (!active) MapModeSelector(routing) { routing = it }
     }
     BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(bottom = 6.dp)) {
         if (maxWidth >= 620.dp && maxWidth > maxHeight) {
@@ -761,6 +738,42 @@ class RouteDraft {
     val matched = mutableStateOf<SavedTrip?>(null)
     val path = mutableStateOf<List<Geo>>(emptyList())
     val speed = mutableIntStateOf(5)
+}
+
+/** Keeps the mode choice accessible without relying on the selected color. */
+@Composable
+internal fun MapModeSelector(routing: Boolean, change: (Boolean) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().selectableGroup()
+            .background(Panel, RoundedCornerShape(24.dp)).padding(4.dp),
+    ) {
+        listOf("Single pin", "Waypoints").forEachIndexed { index, title ->
+            val routeMode = index == 1
+            val on = routing == routeMode
+            Surface(
+                selected = on,
+                onClick = { if (!on) change(routeMode) },
+                modifier = Modifier.weight(1f).semantics { role = Role.Tab },
+                shape = RoundedCornerShape(24.dp),
+                color = if (on) Mint else Panel,
+                contentColor = if (on) Ink else Muted,
+            ) {
+                Row(
+                    Modifier.heightIn(min = 48.dp).padding(horizontal = 4.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        if (routeMode) Icons.Rounded.Route else Icons.Rounded.Place,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(title, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
 }
 
 private fun distanceLabel(m: Double) =
