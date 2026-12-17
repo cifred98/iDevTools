@@ -56,6 +56,7 @@ class MainActivity : ComponentActivity() {
         if (
             savedInstanceState == null &&
                 tools.state.value.uid == null &&
+                tools.state.value.saved.isEmpty() &&
                 getSystemService(android.hardware.usb.UsbManager::class.java)!!
                     .deviceList
                     .values
@@ -327,8 +328,15 @@ fun Console(t: Tools) {
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 24.sp,
                         )
-                        if ((s.uid == null && s.status != initialStatus) || s.setup != null || s.status.startsWith("Unable"))
+                        if ((s.uid == null && s.status != initialStatus) || s.setup != null ||
+                            s.status.startsWith("Unable") || s.status.startsWith("Reconnected to "))
                             Text(s.status, color = Muted)
+                        if (s.reconnecting) {
+                            LinearProgressIndicator(Modifier.fillMaxWidth())
+                            TextButton(t::cancelPairedRetry) { Text("Stop reconnecting") }
+                        } else if (s.canRetryPaired) {
+                            OutlinedButton(t::retryPaired) { Text("Retry paired iPhone") }
+                        }
                         if (s.uid != null) {
                             val info = s.reports["info"] as? JSONObject
                             val battery = s.reports["battery"] as? JSONObject
@@ -444,6 +452,7 @@ fun Console(t: Tools) {
                                         )
                                     }
                                 Action("Check USB cable") { t.scan() }
+                                if (s.uid != null) TextButton(t::disconnect) { Text("Disconnect") }
                                 Action("Enable Wi-Fi pairing") { t.command("wireless") }
                                 Text("Disconnect after ${s.idle} idle minutes", color = Muted)
                                 Slider(

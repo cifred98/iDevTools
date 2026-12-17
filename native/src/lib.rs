@@ -461,7 +461,10 @@ async fn run(h: &Host, req: &Value) -> ResultBox<Value> {
         }
         return Ok(Value::Null);
     }
-    if cmd == "pair" || cmd == "identify" || cmd == "info" || cmd == "wireless" {
+    if cmd == "trustedInfo" && !h.address.is_empty() {
+        return Err("Automatic reconnect requires the same USB device".into());
+    }
+    if matches!(cmd, "pair" | "identify" | "info" | "trustedInfo" | "wireless") {
         let mut l = LockdownClient::connect(h).await?;
         // Wi-Fi requires the existing USB trust record before reading device identity.
         if !h.address.is_empty() {
@@ -499,7 +502,7 @@ async fn run(h: &Host, req: &Value) -> ResultBox<Value> {
             return Ok(json!("Wireless connections enabled"));
         }
         let info = l.get_value(None, None).await?;
-        if !h.address.is_empty() {
+        if cmd == "info" && !h.address.is_empty() {
             let _ = keep_alive(h, id).await;
         }
         let mut out = json!({});
@@ -722,6 +725,41 @@ async fn run(h: &Host, req: &Value) -> ResultBox<Value> {
     })
 }
 
+fn retryable_transport(e: &(dyn std::error::Error + 'static)) -> bool {
+    use std::io::ErrorKind;
+    e.is::<tokio::time::error::Elapsed>()
+        || match e.downcast_ref::<IdeviceError>() {
+            Some(IdeviceError::Socket(io)) => matches!(
+                io.kind(),
+                ErrorKind::ConnectionRefused
+                    | ErrorKind::ConnectionReset
+                    | ErrorKind::ConnectionAborted
+                    | ErrorKind::BrokenPipe
+                    | ErrorKind::NotConnected
+                    | ErrorKind::TimedOut
+                    | ErrorKind::UnexpectedEof
+            ),
+            Some(IdeviceError::Timeout | IdeviceError::NoEstablishedConnection | IdeviceError::DeviceNotFound) => true,
+            _ => false,
+        }
+}
+
+#[cfg(test)]
+mod reconnect_tests {
+    use super::*;
+    use std::io::ErrorKind;
+
+    #[test]
+    fn only_connectivity_failures_are_retried() {
+        assert!(retryable_transport(&IdeviceError::Timeout));
+        assert!(retryable_transport(&IdeviceError::Socket(ErrorKind::ConnectionReset.into())));
+        assert!(!retryable_transport(&IdeviceError::Socket(ErrorKind::InvalidData.into())));
+        assert!(!retryable_transport(&IdeviceError::DeviceLocked));
+        assert!(!retryable_transport(&IdeviceError::PasswordProtected));
+        assert!(!retryable_transport(&IdeviceError::InvalidHostID));
+    }
+}
+
 #[no_mangle]
 pub extern "system" fn Java_dev_idev_Link_execute(
     mut env: JNIEnv,
@@ -780,7 +818,7 @@ pub extern "system" fn Java_dev_idev_Link_execute(
             if let Some(cause) = e.source() {
                 msg.push_str(&format!(" ({cause})"))
             }
-            json!({"error":msg})
+            json!({"error":msg, "retryableTransport": retryable_transport(e.as_ref())})
         }
         Err(_) => json!({"error":"Native service interrupted"}),
     };

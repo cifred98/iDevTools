@@ -66,7 +66,13 @@ class Vault(ctx: Context) {
     }
 }
 
-class Link(val mux: PortSource? = null, val address: String = "", val usbId: Int? = null) {
+internal class LinkCallFailure(message: String, val retryableTransport: Boolean) :
+    IllegalStateException(message)
+
+class Link(
+    val mux: PortSource? = null, val address: String = "",
+    val usbId: Int? = null, val usbSerial: String? = null,
+) {
     companion object {
         init {
             System.loadLibrary("iphone")
@@ -95,7 +101,8 @@ class Link(val mux: PortSource? = null, val address: String = "", val usbId: Int
                     .put("address", address)
                     .put("record", record)
             val res = JSONObject(execute(req.toString()))
-            if (res.has("error")) error(res.getString("error").take(260))
+            if (res.has("error"))
+                throw LinkCallFailure(res.getString("error").take(260), res.optBoolean("retryableTransport"))
             res.get("result")
         }
 
@@ -116,6 +123,16 @@ class Link(val mux: PortSource? = null, val address: String = "", val usbId: Int
                     newRecord
                 }
         return call("info") as JSONObject
+    }
+
+    /** The retry path never calls pair or changes the existing trust record. */
+    suspend fun authenticateExisting(vault: Vault, expectedUid: String): JSONObject {
+        check(mux != null && address.isEmpty()) { "Automatic reconnect requires the same USB device." }
+        uid = expectedUid
+        record = withContext(Dispatchers.IO) { vault.load(expectedUid) }
+            ?: error("No saved pairing. Connect over USB.")
+        // Native lockdown compares UniqueDeviceID against expectedUid and starts a paired session.
+        return call("trustedInfo") as JSONObject
     }
 
     fun close() {

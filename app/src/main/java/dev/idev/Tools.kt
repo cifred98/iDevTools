@@ -6,7 +6,6 @@ import android.hardware.usb.*
 import android.net.nsd.*
 import android.os.*
 import java.io.File
-import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import org.json.*
@@ -36,6 +35,8 @@ data class State(
     val elapsed: Int = 0,
     val routePosition: String? = null,
     val paused: Boolean = false,
+    val reconnecting: Boolean = false,
+    val canRetryPaired: Boolean = false,
     val info: String = "",
     val idle: Int = 10,
 )
@@ -92,7 +93,8 @@ class Tools : Application(), dev.idev.studio.StudioHost {
     private var background: Job? = null
     private var lastUid: String? = null
     private var idle = false
-    private val known = ConcurrentHashMap<String, String>()
+    private var retryTarget: TrustedEndpoint? = null
+    private var retryJob: Job? = null
     private val grant by lazy { "$packageName.USB" }
     private val receiver =
         object : BroadcastReceiver() {
@@ -102,16 +104,14 @@ class Tools : Application(), dev.idev.studio.StudioHost {
                 if (device.vendorId != 1452) return
                 when (i.action) {
                     UsbManager.ACTION_USB_DEVICE_DETACHED -> {
-                        if (link?.usbId == device.deviceId) {
-                            disconnect()
-                            reconnect()
+                        link?.takeIf { it.usbId == device.deviceId }?.let {
+                            connectionLost(it, retry = true)
                         }
                         if (candidate?.usbId == device.deviceId) cancelSwitch()
                     }
                     grant ->
                         if (usb.hasPermission(device)) connectUsb(device)
                         else message("USB permission declined. Tap Connect to retry.")
-                    UsbManager.ACTION_USB_DEVICE_ATTACHED -> scan()
                 }
             }
         }
@@ -166,22 +166,23 @@ class Tools : Application(), dev.idev.studio.StudioHost {
         registerReceiver(
             receiver,
             IntentFilter().apply {
-                addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
                 addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
             },
             RECEIVER_EXPORTED,
         )
         registerReceiver(receiver, IntentFilter(grant), RECEIVER_NOT_EXPORTED)
         startDiscovery()
-        // A direct connection needs retries even when multicast discovery is unavailable.
         scope.launch {
             while (isActive) {
                 delay(12000)
-                val l = link
-                if (l == null) reconnect()
-                else if (l.mux == null && runCatching { l.call("info") }.isFailure && link === l) {
-                    disconnect()
-                    reconnect()
+                val attached = link?.takeIf { it.mux == null } ?: continue
+                try {
+                    attached.call("info")
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (failure: Exception) {
+                    if (attached === link)
+                        connectionLost(attached, (failure as? LinkCallFailure)?.retryableTransport == true)
                 }
             }
         }
@@ -194,10 +195,10 @@ class Tools : Application(), dev.idev.studio.StudioHost {
 
     fun scan() {
         idle = false
+        cancelPairedRetry(clearTarget = false)
         val d = usb.deviceList.values.firstOrNull { it.vendorId == 1452 }
         if (d == null) {
             message("No Apple USB device found. Check the cable and unlock the iPhone.")
-            reconnect()
             return
         }
         if (usb.hasPermission(d)) connectUsb(d)
@@ -216,6 +217,7 @@ class Tools : Application(), dev.idev.studio.StudioHost {
     }
 
     private fun connectUsb(d: UsbDevice) {
+        cancelPairedRetry(clearTarget = false)
         if (connecting) {
             pendingUsb = true
             return
@@ -224,40 +226,42 @@ class Tools : Application(), dev.idev.studio.StudioHost {
             checkSetup()
             return
         }
-        connect(true) {
-            val m = Mux(usb, d)
-            try {
-                m.start(d)
-                Link(m, usbId = d.deviceId)
-            } catch (e: Exception) {
-                m.close()
-                throw e
-            }
+        connect { usbLink(d) }
+    }
+
+    private fun usbLink(device: UsbDevice): Link {
+        val mux = Mux(usb, device)
+        try {
+            mux.start(device)
+            val serial = runCatching { device.serialNumber }.getOrNull()?.takeIf(String::isNotBlank)
+            return Link(mux, usbId = device.deviceId, usbSerial = serial)
+        } catch (e: Exception) {
+            mux.close()
+            throw e
         }
     }
 
     fun setDeviceIp(uid: String, ip: String?) {
         if (uid !in state.value.saved || (ip != null && !validDeviceIp(ip))) return
-        val previous = state.value.customIps[uid]
-        if (previous != null) known.remove(uid, previous)
+        if (retryTarget?.uid == uid) cancelPairedRetry(clearTarget = true)
         prefs.edit().putString("ip.$uid", ip).apply()
         state.update {
             it.copy(customIps = if (ip == null) it.customIps - uid else it.customIps + (uid to ip))
         }
-        nextAddress = 0
         if (ip != null && !(link?.uid == uid && link?.mux != null)) wifi(ip, uid)
     }
 
     fun wifi(address: String, uid: String? = lastUid) {
         idle = false
+        cancelPairedRetry(clearTarget = false)
         if (connecting) {
             message("Connection in progress. Retry when it finishes.")
             return
         }
-        connect(true) { Link(address = address).also { it.uid = uid.orEmpty() } }
+        connect { Link(address = address).also { it.uid = uid.orEmpty() } }
     }
 
-    private fun connect(explicit: Boolean, make: () -> Link) {
+    private fun connect(make: () -> Link) {
         if (connecting || candidate != null) return
         connecting = true
         scope.launch {
@@ -270,7 +274,7 @@ class Tools : Application(), dev.idev.studio.StudioHost {
                 else n.uid = n.uid.ifEmpty { lastUid ?: error("Pair this iPhone via USB first") }
                 android.util.Log.i("iDevTools", "Identity received")
 
-                when (choose(lastUid, n.uid, n.mux != null, explicit)) {
+                when (choose(lastUid, n.uid, n.mux != null, explicit = true)) {
                     Choice.IGNORE -> message("Select a paired iPhone from nearby devices.")
                     Choice.ASK -> {
                         candidate = n
@@ -281,7 +285,6 @@ class Tools : Application(), dev.idev.studio.StudioHost {
                     Choice.CONNECT -> activate(n)
                 }
             } catch (e: Exception) {
-                if (next?.mux == null) lastUid?.let { known.remove(it) }
                 message("Connection failed • ${e.message}")
             } finally {
                 if (next !== link && next !== candidate) next?.close()
@@ -301,6 +304,7 @@ class Tools : Application(), dev.idev.studio.StudioHost {
     }
 
     fun switch() {
+        cancelPairedRetry(clearTarget = true)
         val n = candidate ?: return
         candidate = null
         state.update { it.copy(switchTo = null) }
@@ -321,11 +325,24 @@ class Tools : Application(), dev.idev.studio.StudioHost {
             else "Unlock the iPhone and tap Trust if asked."
         )
         val info = n.authenticate(vault)
+        installConnection(n, info, reconnected = false)
+        if (n.mux != null)
+            runCatching { n.call("wireless") }
+                .onFailure { message("USB connected • Wireless setup needs attention") }
+        if (link === n) {
+            if (prefs.getBoolean("clear." + n.uid, false)) clearLocation(n)
+            checkSetup()
+        }
+    }
+
+    private fun installConnection(n: Link, info: JSONObject, reconnected: Boolean) {
+        retryTarget = null
         android.util.Log.i("iDevTools", "Authenticated")
-        if (n.mux == null && n.address in networkOptions(state.value.customIps[n.uid], state.value.nearby.values))
-            known[n.uid] = n.address
         touches.clear()
         val name = info.optString("DeviceName", "iPhone")
+        val reconnectStatus = if (prefs.getBoolean("clear." + n.uid, false))
+            "Reconnected to $name. Tap Reset in GPS to restore real location."
+        else "Reconnected to $name"
         vault.name(n.uid, name)
         if (lastUid != null && lastUid != n.uid) closeWorkspace()
         val old = link
@@ -344,7 +361,9 @@ class Tools : Application(), dev.idev.studio.StudioHost {
                     n.address == it.customIps[n.uid] -> "Direct IP"
                     else -> "Wi-Fi"
                 },
-                status = "Connected",
+                status = if (reconnected) reconnectStatus else "Connected",
+                reconnecting = false,
+                canRetryPaired = false,
                 info = display(info),
                 reports = mapOf("info" to info),
                 recentLogs = emptyList(),
@@ -353,13 +372,6 @@ class Tools : Application(), dev.idev.studio.StudioHost {
                 file = null,
                 busy = false,
             )
-        }
-        if (n.mux != null)
-            runCatching { n.call("wireless") }
-                .onFailure { message("USB connected • Wireless setup needs attention") }
-        if (link === n) {
-            if (prefs.getBoolean("clear." + n.uid, false)) clearLocation(n)
-            checkSetup()
         }
     }
 
@@ -398,6 +410,110 @@ class Tools : Application(), dev.idev.studio.StudioHost {
     }
 
     fun disconnect() {
+        cancelPairedRetry(clearTarget = true)
+        releaseConnection("Disconnected. Connect when you're ready.")
+    }
+
+    private fun connectionLost(attached: Link, retry: Boolean) {
+        if (attached !== link) return
+        cancelPairedRetry(clearTarget = true)
+        retryTarget = if (attached.address.isNotEmpty())
+            TrustedEndpoint.Wifi(attached.uid, attached.address)
+        else attached.usbSerial?.let { TrustedEndpoint.Usb(attached.uid, it) }
+        releaseConnection(
+            when {
+                !retry -> "Connection ended. Unlock your iPhone and reconnect."
+                retryTarget is TrustedEndpoint.Wifi -> "Wi-Fi disconnected. Tap Retry paired iPhone or connect USB."
+                else -> "Connection lost. Reconnect your iPhone."
+            }
+        )
+        if (retry && retryTarget is TrustedEndpoint.Usb) retryPaired()
+    }
+
+    fun cancelPairedRetry() {
+        if (retryJob == null) return
+        cancelPairedRetry(clearTarget = false)
+        message("Automatic reconnect stopped. You can try again when ready.")
+    }
+
+    private fun cancelPairedRetry(clearTarget: Boolean) {
+        val old = retryJob
+        retryJob = null
+        if (clearTarget) retryTarget = null
+        old?.cancel()
+        state.update { it.copy(reconnecting = false, canRetryPaired = link == null && retryTarget != null) }
+    }
+
+    fun retryPaired() {
+        val target = retryTarget ?: return
+        if (link != null || connecting || candidate != null || idle || retryJob != null ||
+            lastUid != target.uid || target.uid !in state.value.saved) return
+        if (target is TrustedEndpoint.Wifi) {
+            // Wi-Fi session identity is not independently certificate-pinned. Require an explicit action.
+            wifi(target.address, target.uid)
+            return
+        }
+        check(target is TrustedEndpoint.Usb)
+        state.update { it.copy(reconnecting = true, status = "Reconnecting to your paired iPhone…") }
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                val result = withTimeoutOrNull(75_000) {
+                    retryTrusted(wait = { delay(it) }) { index, total ->
+                        ensureActive()
+                        if (retryTarget != target || link != null || lastUid != target.uid)
+                            return@retryTrusted RetryResult.NeedsAttention
+                        message("Reconnecting to your paired iPhone ($index of $total)…")
+                        reconnectAttempt(target)
+                    }
+                }
+                when (result) {
+                    is RetryResult.Connected -> Unit
+                    RetryResult.NeedsAttention -> message("Couldn't verify the saved pairing. Unlock your iPhone and reconnect.")
+                    else -> message("iPhone still unavailable. Check the cable or Wi-Fi and try again.")
+                }
+            } finally {
+                if (retryJob === coroutineContext[Job]) {
+                    retryJob = null
+                    state.update { it.copy(reconnecting = false, canRetryPaired = link == null && retryTarget != null) }
+                }
+            }
+        }
+        retryJob = job
+        job.start()
+    }
+
+    private suspend fun reconnectAttempt(target: TrustedEndpoint.Usb): RetryResult<Unit> {
+        var next: Link? = null
+        try {
+            val device = usb.deviceList.values.singleOrNull { d ->
+                d.vendorId == 1452 && usb.hasPermission(d) &&
+                    runCatching { d.serialNumber }.getOrNull() == target.serial
+            } ?: return RetryResult.Transient
+            // Retain ownership if cancellation arrives while its short negotiation is in flight.
+            val probe = withContext(NonCancellable + Dispatchers.IO) {
+                usbLink(device).also { next = it }
+            }
+            next = probe
+            currentCoroutineContext().ensureActive()
+            val info = probe.authenticateExisting(vault, target.uid)
+            currentCoroutineContext().ensureActive()
+            if (retryTarget != target || lastUid != target.uid || link != null)
+                return RetryResult.NeedsAttention
+            // Publish only the already verified connection; no pairing, setup or replay.
+            installConnection(probe, info, reconnected = true)
+            return RetryResult.Connected(Unit)
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (failure: Exception) {
+            return if ((failure as? LinkCallFailure)?.retryableTransport == true)
+                RetryResult.Transient else RetryResult.NeedsAttention
+        } finally {
+            if (next !== link) next?.close()
+        }
+    }
+
+    private fun releaseConnection(status: String) {
+        if (state.value.task == "screen") stop()
         touches.clear()
         val old = link
         link = null
@@ -408,7 +524,9 @@ class Tools : Application(), dev.idev.studio.StudioHost {
                 uid = null,
                 transport = "",
                 busy = false,
-                status = "Connection lost",
+                status = status,
+                reconnecting = false,
+                canRetryPaired = retryTarget != null,
                 reports = emptyMap(),
                 recentLogs = emptyList(),
                 info = "",
@@ -431,22 +549,9 @@ class Tools : Application(), dev.idev.studio.StudioHost {
         prefs.edit().remove("clear." + uid).apply()
         setDeviceIp(uid, null)
         vault.forget(uid)
-        known.remove(uid)
         state.update {
             it.copy(saved = vault.devices(), name = if (lastUid == null) "" else it.name)
         }
-    }
-
-    private var nextAddress = 0
-
-    private fun reconnect() {
-        if (idle || link != null || connecting) return
-        val target = lastUid ?: return
-        val options = networkOptions(state.value.customIps[target], state.value.nearby.values)
-        if (options.isEmpty()) return
-        val ip = known[target]?.takeIf { it in options } ?: options[nextAddress.mod(options.size)]
-        nextAddress = options.indexOf(ip) + 1
-        connect(false) { Link(address = ip) }
     }
 
     private var discovering = false
@@ -477,9 +582,7 @@ class Tools : Application(), dev.idev.studio.StudioHost {
                     override fun onStopDiscoveryFailed(s: String, e: Int) {}
 
                     override fun onServiceLost(s: NsdServiceInfo) {
-                        val ip = state.value.nearby[s.serviceName]
                         state.update { it.copy(nearby = it.nearby - s.serviceName) }
-                        if (ip != null) known.values.removeAll { it == ip }
                     }
 
                     override fun onServiceFound(s: NsdServiceInfo) {
@@ -496,7 +599,6 @@ class Tools : Application(), dev.idev.studio.StudioHost {
                                     state.update {
                                         it.copy(nearby = it.nearby + (i.serviceName to ip))
                                     }
-                                    scope.launch { reconnect() }
                                 }
                             },
                         )
@@ -1127,7 +1229,6 @@ class Tools : Application(), dev.idev.studio.StudioHost {
     fun foreground() {
         background?.cancel()
         idle = false
-        reconnect()
     }
 
     fun background() {
