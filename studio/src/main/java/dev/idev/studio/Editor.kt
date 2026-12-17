@@ -16,6 +16,10 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.*
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.*
@@ -132,7 +136,10 @@ class Editor : ComponentActivity() {
             }
             if (s.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (s.status.isNotEmpty() && !focusMode)
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text(
                         s.status,
                         Modifier.weight(1f),
@@ -208,7 +215,7 @@ class Editor : ComponentActivity() {
                                 )
                             }
                             OutlinedButton({ tab = 1 }, Modifier.weight(1f), enabled = enabled) {
-                                Text(if (s.artifact != null) "Export" else "Signing")
+                                Text("Release options")
                             }
                         }
                     }
@@ -220,6 +227,19 @@ class Editor : ComponentActivity() {
                     ) {
                         Text(s.title, style = MaterialTheme.typography.headlineSmall)
                         Text(s.bundle, color = muted)
+                        val artifact = s.artifact
+                        val step = releaseStep(s.busy, artifact == s.signed, artifact != null, device != null, s.ready)
+                        Text(
+                            step.title,
+                            Modifier.semantics { heading() },
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        Text(step.hint, color = muted)
+                        when (step) {
+                            ReleaseStep.Setup -> Button({ tab = 2 }) { Text("Open SDK setup") }
+                            ReleaseStep.Build -> Button({ tab = 0 }) { Text("Go to source and build") }
+                            else -> Unit
+                        }
                         HorizontalDivider()
                         s.artifact?.let { output ->
                             if (output == s.signed) {
@@ -241,7 +261,7 @@ class Editor : ComponentActivity() {
                                         finish()
                                     },
                                     Modifier.fillMaxWidth(),
-                                    enabled = enabled,
+                                    enabled = enabled && device != null,
                                 ) {
                                     Text("Install on iPhone")
                                 }
