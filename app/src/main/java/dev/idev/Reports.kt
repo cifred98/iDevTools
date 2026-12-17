@@ -296,13 +296,7 @@ fun LogConsole(lines: List<String>) {
                 it.contains(search, true) && (!issues || issue.containsMatchIn(it))
             }
         }
-    OutlinedTextField(
-        search,
-        { search = it },
-        Modifier.fillMaxWidth(),
-        singleLine = true,
-        placeholder = { Text("Filter by process or message") },
-    )
+    PanelSearch(search, "Filter by process or message") { search = it }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         FilterChip(issues, { issues = !issues }, { Text("Issues only") })
         FilterChip(
@@ -311,7 +305,15 @@ fun LogConsole(lines: List<String>) {
             { Text(if (frozen == null) "Freeze" else "Resume") },
         )
     }
-    Text("${rows.size} matching · newest first", color = Muted)
+    Text(
+        when {
+            frozen != null -> "Paused · ${rows.size} matching · newest first"
+            lines.isEmpty() -> "Waiting for log messages…"
+            rows.isEmpty() -> "No matches. Clear the search or change the filter."
+            else -> "${rows.size} matching · newest first"
+        },
+        color = Muted,
+    )
     var visible by remember(search, issues) { mutableIntStateOf(40) }
     rows.take(visible).forEach { line ->
         val source = line.substringBefore(": ", "")

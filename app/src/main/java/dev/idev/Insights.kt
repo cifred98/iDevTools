@@ -490,18 +490,7 @@ fun Directory(items: JSONArray, kind: String, open: (String, String) -> Unit) {
     }
     var currentPage by remember(kind, query, filter, largest) { mutableIntStateOf(0) }
     val page = currentPage.coerceIn(0, (rows.size - 1).coerceAtLeast(0) / 12)
-    OutlinedTextField(
-        query,
-        { query = it },
-        Modifier.fillMaxWidth(),
-        singleLine = true,
-        leadingIcon = { Icon(Icons.Rounded.Search, null) },
-        placeholder = { Text("Search $kind") },
-        trailingIcon = {
-            if (query.isNotEmpty())
-                IconButton({ query = "" }) { Icon(Icons.Rounded.Clear, "Clear search") }
-        },
-    )
+    PanelSearch(query, "Search $kind") { query = it }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(
             if (rows.isEmpty()) "No matches" else "${rows.size} results",

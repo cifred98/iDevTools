@@ -21,6 +21,14 @@ suspend fun convertFile(source: File, out: File, binary: Boolean) {
 class Pages(val source: File) {
     private val offsets = mutableListOf(0L)
     private val edits = sortedMapOf<Int, String>()
+    private var original = ""
+    private var saved = emptyMap<Int, String>()
+    val dirty get() = edits != saved
+
+    fun markSaved() {
+        saved = edits.toMap()
+    }
+
     var index = 0
         private set
 
@@ -41,13 +49,13 @@ class Pages(val source: File) {
                 f.seek(start)
                 ByteArray((end - start).toInt()).also { f.readFully(it) }
             }
-        val text = edits[i] ?: data.decodeToString(throwOnInvalidSequence = true)
+        original = data.decodeToString(throwOnInvalidSequence = true)
         index = i
-        return text
+        return edits[i] ?: original
     }
 
     fun change(text: String) {
-        edits[index] = text
+        if (text == original) edits.remove(index) else edits[index] = text
     }
 
     fun write(out: File) {
@@ -67,7 +75,7 @@ class Pages(val source: File) {
                         output.write(buf, 0, n)
                         cursor += n
                     }
-                    output.write(text.encodeToByteArray())
+                    output.write(text.encodeToByteArray(throwOnInvalidSequence = true))
                     cursor = offsets[page + 1]
                     input.channel.position(cursor)
                 }

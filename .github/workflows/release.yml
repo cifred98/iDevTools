@@ -81,6 +81,7 @@ jobs:
           variant=release
           args=()
           if [[ "$CHANNEL" == nightly ]]; then args+=(-Pnightly); fi
+          if [[ "$CHANNEL" == experimental ]]; then args+=(-Pexperimental); fi
           if [[ "$CHANNEL" == check ]]; then variant=debug; fi
           ./gradlew :app:testDebugUnitTest ":app:assemble${variant^}" "${args[@]}" -PbuildVersion="$VERSION" -PreleaseNumber="$GITHUB_RUN_NUMBER" --build-cache --no-daemon
           dir="app/build/outputs/apk/$variant"
@@ -102,7 +103,12 @@ jobs:
 
   release:
     needs: build
-    if: needs.build.outputs.channel != 'check'
+    if: >-
+      needs.build.outputs.channel == 'nightly' ||
+      needs.build.outputs.channel == 'stable' ||
+      (needs.build.outputs.channel == 'experimental' &&
+       github.ref == 'refs/heads/experimental/ui-files' &&
+       (github.event_name == 'workflow_dispatch' || github.event_name == 'push'))
     env:
       CHANNEL: ${{ needs.build.outputs.channel }}
       VERSION: ${{ needs.build.outputs.version }}
@@ -124,7 +130,7 @@ jobs:
         run: |
           if [[ -z "$KEYSTORE" ]]; then
             echo "Signing is disabled. See README for the required secrets." >> "$GITHUB_STEP_SUMMARY"
-            if [[ "$CHANNEL" == stable ]]; then exit 1; fi
+            if [[ "$CHANNEL" == stable || "$CHANNEL" == experimental ]]; then exit 1; fi
           else
             echo "ready=true" >> "$GITHUB_OUTPUT"
           fi

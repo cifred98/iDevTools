@@ -276,7 +276,10 @@ fun Backups(t: Tools) {
             } else if (cached) {
                 var inspecting by remember { mutableStateOf(false) }
                 if (inspecting) CacheCheck(local) { inspecting = false }
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     FilledTonalButton(
                         { confirm = true },
                         enabled = canStart && state.uid == local.name,
@@ -284,7 +287,7 @@ fun Backups(t: Tools) {
                         Text("Update cache")
                     }
                     TextButton({ t.clearWorkspace(false) }) { Text("Close") }
-                    Spacer(Modifier.weight(1f))
+                    Spacer(Modifier.width(8.dp))
                     IconButton({ inspecting = true }) {
                         Icon(Icons.Rounded.FactCheck, "Check cache")
                     }
@@ -303,10 +306,14 @@ fun Backups(t: Tools) {
             }
         }
         if (file != null) {
-            BackHandler {
-                selected = null
-                notice = ""
+            val guarded = LocalDocumentGuard.current
+            val leave: () -> Unit = {
+                guarded {
+                    selected = null
+                    notice = ""
+                }
             }
+            BackHandler(onBack = leave)
             LaunchedEffect(file) {
                 try {
                     payload =
@@ -318,10 +325,7 @@ fun Backups(t: Tools) {
                     notice = "Cannot read the selected file."
                 }
             }
-            TextButton({
-                selected = null
-                notice = ""
-            }) {
+            TextButton(leave) {
                 Text(
                     "‹  " + file.path.substringBeforeLast('/', file.domain).substringAfterLast('/')
                 )
@@ -337,6 +341,7 @@ fun Backups(t: Tools) {
                     style = MaterialTheme.typography.bodySmall,
                 )
                 if (notice != "") Text(notice)
+                if (payload == null && notice.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
                 payload?.let { data ->
                     DisposableEffect(data) { onDispose { if (local == null) data.delete() } }
                     FileFacts(db, file, data)

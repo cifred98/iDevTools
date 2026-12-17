@@ -6,16 +6,15 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.grid.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import android.provider.OpenableColumns
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import kotlinx.coroutines.*
 import org.json.JSONObject
@@ -26,49 +25,89 @@ fun childPath(dir: String, name: String) = dir.trimEnd('/') + "/" + name
 
 @Composable
 fun Files(t: Tools, s: State) {
-    var backup by remember { mutableStateOf(s.workspace != null || s.task == "backup") }
+    val guarded = LocalDocumentGuard.current
+    var backup by rememberSaveable { mutableStateOf(s.workspace != null || s.task == "backup") }
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        FilterChip(!backup, { backup = false }, { Text("On iPhone") })
-        FilterChip(backup, { backup = true }, { Text("Backups") })
+        FilterChip(!backup, { guarded { backup = false } }, { Text("On iPhone") })
+        FilterChip(backup, { guarded { backup = true } }, { Text("Backups") })
     }
     if (backup) {
         Backups(t)
         return
     }
+    key(s.uid) { DeviceFiles(t, s) }
+}
+
+@Composable
+private fun DeviceFiles(t: Tools, s: State) {
+    val guarded = LocalDocumentGuard.current
     val folder = s.reports["browse"] as? JSONObject
     val path = folder?.optString("path") ?: "/"
-    val listing = folder?.optJSONArray("entries")
     val isFile = folder?.has("size") == true
     val dir = if (isFile) parentPath(path) else path
     fun open(p: String) {
-        t.command("browse", p)
+        if (!s.busy) guarded { t.command("browse", p) }
     }
-    var grid by remember { mutableStateOf(t.prefs.getBoolean("grid", false)) }
-    var reverse by remember { mutableStateOf(false) }
-    var byType by remember { mutableStateOf(false) }
-    var sortMenu by remember { mutableStateOf(false) }
-    var onlyMedia by remember { mutableStateOf(false) }
-    val history = remember { mutableStateMapOf<String, LazyGridState>() }
-    val queries = remember { mutableStateMapOf<String, String>() }
-    val query = queries[dir].orEmpty()
-    BackHandler(path != "/") { open(parentPath(path)) }
-    val upload =
-        rememberLauncherForActivityResult(OpenDocument()) { uri ->
-            if (uri != null)
-                t.scope.launch {
+    var preparing by remember { mutableStateOf(false) }
+    var picked by remember(dir) { mutableStateOf<android.net.Uri?>(null) }
+    var suggested by remember(dir) { mutableStateOf("") }
+    var destination by rememberSaveable { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+    val upload = rememberLauncherForActivityResult(OpenDocument()) { uri ->
+        if (uri != null && destination == dir && !isFile) {
+            scope.launch {
+                suggested = withContext(Dispatchers.IO) {
                     runCatching {
-                            withContext(Dispatchers.IO) {
-                                val tmp = t.scratch()
-                                t.contentResolver.openInputStream(uri)!!.use { input ->
-                                    tmp.outputStream().use { input.copyTo(it) }
-                                }
-                                tmp.path
-                            }
-                        }
-                        .onSuccess { if (t.state.value.uid == s.uid) t.command("push", dir, it) }
-                        .onFailure { t.message("Cannot read selected file.") }
+                        t.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                            ?.use { if (it.moveToFirst()) it.getString(0) else null }
+                    }.getOrNull() ?: "upload.bin"
                 }
+                picked = uri
+            }
         }
+    }
+    picked?.let { uri ->
+        BrowserPrompt("push", dir, suggested, folder.browserNames(), !s.busy, { picked = null }) { name ->
+            picked = null
+            preparing = true
+            scope.launch {
+                var tmp: java.io.File? = null
+                try {
+                    val file = t.scratch()
+                    tmp = file
+                    withContext(Dispatchers.IO) {
+                        requireNotNull(t.contentResolver.openInputStream(uri)).use { input ->
+                            file.outputStream().use { input.copyTo(it) }
+                        }
+                    }
+                    val current = t.state.value
+                    if (current.uid == s.uid && !current.busy && current.reports["browse"] === folder) {
+                        t.browserAction("push", dir, "", name, file)
+                        tmp = null
+                    } else t.message("Folder changed. Select the file again.")
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (_: Exception) {
+                    t.message("Cannot read selected file.")
+                } finally {
+                    tmp?.delete()
+                    preparing = false
+                }
+            }
+        }
+    }
+    if (preparing) LinearProgressIndicator(Modifier.fillMaxWidth())
+    BrowserPane(
+        folder, s.busy || preparing, s.uid != null, ::open,
+        { destination = dir; upload.launch(arrayOf("*/*")) },
+        { op, target, source, name -> t.browserAction(op, target, source, name) },
+        t.prefs.getBoolean("grid", false),
+        { t.prefs.edit().putBoolean("grid", it).apply() },
+        inspect = t::visibleKinds,
+    )
+    if (!isFile || folder == null) return
+    BackHandler { open(dir) }
+    BrowserCrumbs(dir, ::open)
     val save =
         rememberLauncherForActivityResult(CreateDocument("application/octet-stream")) { uri ->
             val data = s.file
@@ -79,30 +118,15 @@ fun Files(t: Tools, s: State) {
                                 data.inputStream().use { it.copyTo(out) }
                             }
                         }
-                        .onFailure { t.message("Save failed") }
+                        .onSuccess { t.message("File exported") }
+                        .onFailure { t.message("Export failed") }
                 }
         }
-    val crumbs = rememberScrollState()
-    LaunchedEffect(dir, crumbs.maxValue) { crumbs.scrollTo(crumbs.maxValue) }
-    Row(
-        Modifier.fillMaxWidth().horizontalScroll(crumbs),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        TextButton({ open("/") }) {
-            Icon(Icons.Rounded.PhoneIphone, null)
-            Text("iPhone")
-        }
-        val parts = dir.split('/').filter { it.isNotBlank() }
-        parts.forEachIndexed { i, name ->
-            Icon(Icons.Rounded.ChevronRight, null, tint = Muted)
-            Crumb(name, i == parts.lastIndex) { open("/" + parts.take(i + 1).joinToString("/")) }
-        }
-    }
     LaunchedEffect(path, s.busy) {
         if (isFile && s.uid != null && !s.busy && s.file == null && !s.status.startsWith("Unable"))
             t.command("pull", path)
     }
-    if (isFile && folder != null) {
+    key(path) {
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -135,144 +159,14 @@ fun Files(t: Tools, s: State) {
                     }
                 }
                 DocumentEditor(t, path, payload, true)
-                Button({ save.launch(path.substringAfterLast('/')) }) {
+                Button({ save.launch(path.substringAfterLast('/')) }, enabled = !s.busy) {
                     Icon(Icons.Rounded.Download, null)
-                    Text("Export original")
+                    Text("Export saved file")
                 }
             } else if (!s.busy && s.status.startsWith("Unable"))
                 Action("Load file") { t.command("pull", path) }
             Detail("Size", bytes(folder.optLong("size")))
             Detail("Modified", folder.opt("modified"))
-        }
-        return
-    }
-    val entries =
-        remember(listing, query, reverse, onlyMedia, byType) {
-            if (listing == null) emptyList()
-            else
-                (0 until listing.length())
-                    .map { listing.getString(it) }
-                    .filter {
-                        it != "." &&
-                            it != ".." &&
-                            it.isNotBlank() &&
-                            it.contains(query, true) &&
-                            (!onlyMedia || media(it))
-                    }
-                    .sortedWith(
-                        compareBy<String> { it.contains('.') }
-                            .then(
-                                compareBy<String> {
-                                        if (byType) it.substringAfterLast('.', "").lowercase()
-                                        else ""
-                                    }
-                                    .thenBy { it.lowercase() }
-                                    .let { if (reverse) it.reversed() else it }
-                            )
-                    )
-        }
-    OutlinedTextField(
-        query,
-        { queries[dir] = it },
-        Modifier.fillMaxWidth(),
-        singleLine = true,
-        leadingIcon = { Icon(Icons.Rounded.Search, null) },
-        placeholder = { Text("Search this folder") },
-        shape = RoundedCornerShape(18.dp),
-        trailingIcon = {
-            if (query.isNotEmpty())
-                IconButton({ queries.remove(dir) }) { Icon(Icons.Rounded.Close, "Clear search") }
-        },
-    )
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text("${entries.size} items", Modifier.weight(1f), color = Muted)
-        IconToggleButton(onlyMedia, { onlyMedia = it }) {
-            Icon(Icons.Rounded.PermMedia, "Media only")
-        }
-        Box {
-            IconButton({ sortMenu = true }) { Icon(Icons.Rounded.Sort, "Sort files") }
-            DropdownMenu(sortMenu, { sortMenu = false }) {
-                listOf("Name · A to Z", "Name · Z to A", "File type").forEachIndexed { i, label ->
-                    DropdownMenuItem(
-                        text = { Text(label) },
-                        leadingIcon = {
-                            if (i == if (byType) 2 else if (reverse) 1 else 0)
-                                Icon(Icons.Rounded.Check, null)
-                        },
-                        onClick = {
-                            reverse = i == 1
-                            byType = i == 2
-                            sortMenu = false
-                        },
-                    )
-                }
-            }
-        }
-        IconButton({
-            grid = !grid
-            t.prefs.edit().putBoolean("grid", grid).apply()
-        }) {
-            Icon(if (grid) Icons.Rounded.ViewList else Icons.Rounded.GridView, "Switch layout")
-        }
-        IconButton({ open(dir) }) { Icon(Icons.Rounded.Refresh, "Refresh folder") }
-        IconButton({ upload.launch(arrayOf("*/*")) }, enabled = folder != null && !s.busy) {
-            Icon(Icons.Rounded.Upload, "Upload here", tint = Mint)
-        }
-    }
-    val scroll = remember(dir) { history.getOrPut(dir) { LazyGridState() } }
-    if (entries.isEmpty())
-        Text(
-            when {
-                listing == null ->
-                    if (s.uid == null) "Connect an iPhone to browse files."
-                    else "Opening media folder…"
-                listing.length() <= 2 && query.isEmpty() && !onlyMedia -> "Empty folder"
-                else -> "No matching items"
-            },
-            color = Muted,
-        )
-    LazyVerticalGrid(
-        if (grid) GridCells.Adaptive(104.dp) else GridCells.Fixed(1),
-        Modifier.fillMaxSize(),
-        state = scroll,
-        contentPadding = PaddingValues(bottom = 32.dp),
-    ) {
-        items(entries, key = { it }) { name ->
-            val style = fileStyle(name, !name.contains('.'))
-            val item =
-                Modifier.fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .clickable { open(childPath(dir, name)) }
-                    .padding(10.dp)
-            if (grid)
-                Column(item, horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(style.icon, null, tint = style.tone, modifier = Modifier.size(52.dp))
-                    Text(
-                        name,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        fontSize = 13.sp,
-                        lineHeight = 17.sp,
-                    )
-                }
-            else
-                Row(
-                    item,
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                    BadgeIcon(style.icon, style.tone)
-                    Column(Modifier.weight(1f)) {
-                        Text(name, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        if (name.contains('.'))
-                            Text(
-                                style.label,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Muted,
-                            )
-                    }
-                    Icon(Icons.Rounded.ChevronRight, null, tint = Muted)
-                }
         }
     }
 }

@@ -6,7 +6,13 @@ val releaseNumber = providers.gradleProperty("releaseNumber").orElse("0").get().
 require(releaseNumber in 0..999999)
 
 val nightlyBuild = providers.gradleProperty("nightly").isPresent
-val buildVersion = providers.gradleProperty("buildVersion").orElse("2.0.$releaseNumber")
+val experimentalBuild = providers.gradleProperty("experimental").isPresent
+require(!experimentalBuild || (!nightlyBuild && !providers.gradleProperty("studioPreview").isPresent)) {
+    "Experimental builds cannot target Nightly or Studio Preview."
+}
+val buildVersion = providers.gradleProperty("buildVersion").orElse(
+    if (experimentalBuild) "2.0.0-experimental.$releaseNumber" else "2.0.$releaseNumber"
+)
 android {
     namespace = "dev.idev"
     compileSdk { version = release(37) { minorApiLevel = 1 } }
@@ -23,6 +29,10 @@ android {
     buildTypes {
         release {
             if (nightlyBuild) applicationIdSuffix = ".nightly"
+            if (experimentalBuild) {
+                applicationIdSuffix = ".experimental"
+                manifestPlaceholders["appLabel"] = "iDevTools Experimental"
+            }
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
@@ -50,6 +60,9 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.activity:activity-compose:1.13.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
+    androidTestImplementation(platform("androidx.compose:compose-bom:2026.02.01"))
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
     androidTestImplementation("androidx.test:runner:1.7.0")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
     testImplementation("junit:junit:4.13.2")

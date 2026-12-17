@@ -13,6 +13,18 @@ if [[ "$CHANNEL" == stable ]]; then
   fi
   gh release upload "$tag" "$APK" "$APK.sha256" --clobber
   gh release edit "$tag" --draft=false --latest
+elif [[ "$CHANNEL" == experimental ]]; then
+  [[ "$GITHUB_REF" == refs/heads/experimental/ui-files ]]
+  [[ "$GITHUB_EVENT_NAME" == workflow_dispatch || "$GITHUB_EVENT_NAME" == push ]]
+  [[ "$GITHUB_RUN_NUMBER" =~ ^[1-9][0-9]*$ && "$VERSION" == "2.0.0-experimental.$GITHUB_RUN_NUMBER" ]]
+  [[ "$APK" == "iDevTools-$VERSION.apk" && "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ ]]
+  tag="experimental-$GITHUB_RUN_NUMBER"
+  # Never reuse, update or delete an existing tag. API failures must also stop the release.
+  count=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$tag" --jq "[.[] | select(.ref == \"refs/tags/$tag\")] | length")
+  [[ "$count" == 0 ]] || { echo "Tag $tag already exists or could not be checked." >&2; exit 1; }
+  gh release create "$tag" "$APK" "$APK.sha256" --target "$GITHUB_SHA" \
+    --prerelease --latest=false --title "iDevTools Experimental · $VERSION" \
+    --notes "UI and file manager preview from $GITHUB_SHA. Separate from stable and nightly. Use copies of important files; physical-device testing is still needed."
 elif [[ "$CHANNEL" == nightly ]]; then
   # Upload both files before replacing the previous nightly.
   stage="nightly-staging-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"

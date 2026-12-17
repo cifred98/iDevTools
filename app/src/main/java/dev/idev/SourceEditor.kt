@@ -11,6 +11,16 @@ import androidx.compose.ui.*
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.*
@@ -108,12 +118,18 @@ private class Highlight(val code: Boolean, val query: String) : VisualTransforma
     }
 }
 
+class DocumentHistory {
+    internal val undo = mutableStateListOf<TextFieldValue>()
+    internal val redo = mutableStateListOf<TextFieldValue>()
+}
+
 @Composable
 fun SourceEditor(
     value: String,
     code: Boolean,
     format: Boolean,
     plist: Boolean,
+    historyState: DocumentHistory = remember { DocumentHistory() },
     change: (String) -> Unit,
 ) {
     var field by remember { mutableStateOf(TextFieldValue(value)) }
@@ -121,14 +137,16 @@ fun SourceEditor(
     var find by remember { mutableStateOf("") }
     var replacement by remember { mutableStateOf("") }
     var font by remember { mutableIntStateOf(14) }
-    val undo = remember { ArrayDeque<TextFieldValue>() }
-    val redo = remember { ArrayDeque<TextFieldValue>() }
+    val undo = historyState.undo
+    val redo = historyState.redo
     var issue by remember { mutableStateOf("") }
     fun apply(v: TextFieldValue, record: Boolean = true) {
         if (v.text != field.text) {
             if (record) {
-                if (undo.size >= 40) undo.removeFirst()
-                undo.addLast(field)
+                while (undo.isNotEmpty() &&
+                    (undo.size >= 40 || undo.sumOf { it.text.length.toLong() } + field.text.length > 2_000_000)
+                ) undo.removeAt(0)
+                undo.add(field.copy(composition = null))
                 redo.clear()
             }
             change(v.text)
@@ -136,15 +154,35 @@ fun SourceEditor(
         field = v
         issue = ""
     }
-    val count =
-        remember(value, find) {
-            if (find.isEmpty()) 0 else Regex(Regex.escape(find)).findAll(value).count()
+    val search = remember(value, find) { DocumentSearch(value, find) }
+    val count = search.matches.size
+    val selected = field.selection
+    val match = if (selected.length == find.length)
+        search.matches.binarySearch(selected.min) else -1
+    val focus = remember { FocusRequester() }
+    fun navigate(back: Boolean = false) {
+        val at = if (back) search.previous(selected.min) else search.next(selected.max)
+        if (at < 0) return
+        focus.requestFocus()
+        field = TextFieldValue(value, TextRange(at, at + find.length))
+    }
+    fun replaceOne() {
+        val at = if (match >= 0) selected.min else search.next(selected.max)
+        if (at < 0) return
+        val updated = value.replaceRange(at, at + find.length, replacement)
+        val end = at + replacement.length
+        val next = DocumentSearch(updated, find).next(end)
+        val range = if (next >= 0) TextRange(next, next + find.length) else TextRange(end)
+        focus.requestFocus()
+        apply(TextFieldValue(updated, range))
+    }
+    fun history(forward: Boolean) {
+        val from = if (forward) redo else undo
+        val to = if (forward) undo else redo
+        if (from.isNotEmpty()) {
+            to.add(field.copy(composition = null))
+            apply(from.removeAt(from.lastIndex), false)
         }
-    fun next() {
-        if (find.isEmpty()) return
-        var at = value.indexOf(find, field.selection.max)
-        if (at < 0) at = value.indexOf(find)
-        if (at >= 0) field = field.copy(selection = TextRange(at, at + find.length))
     }
     val fields =
         remember(value, format, plist) {
@@ -161,7 +199,6 @@ fun SourceEditor(
                 value.forEachIndexed { i, c -> if (c == '\n') add(i + 1) }
             }
         }
-    val focus = remember { FocusRequester() }
     if (jump) {
         var line by remember { mutableStateOf("") }
         val offset = line.toIntOrNull()?.let { lines.getOrNull(it - 1) }
@@ -200,16 +237,13 @@ fun SourceEditor(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(!structured, { structured = false }, { Text("Source") })
             FilterChip(structured, { structured = true }, { Text("Fields · ${fields.size}") })
-            IconButton(
-                {
-                    if (undo.isNotEmpty()) {
-                        redo.addLast(field)
-                        apply(undo.removeLast(), false)
-                    }
-                },
-                enabled = structured && undo.isNotEmpty(),
-            ) {
-                Icon(Icons.Rounded.Undo, "Undo field edit")
+            if (structured) {
+                IconButton({ history(false) }, enabled = undo.isNotEmpty()) {
+                    Icon(Icons.Rounded.Undo, "Undo field edit")
+                }
+                IconButton({ history(true) }, enabled = redo.isNotEmpty()) {
+                    Icon(Icons.Rounded.Redo, "Redo field edit")
+                }
             }
         }
         if (structured) {
@@ -242,26 +276,10 @@ fun SourceEditor(
                 IconButton({ searching = !searching }) {
                     Icon(Icons.Rounded.Search, "Find and replace")
                 }
-                IconButton(
-                    {
-                        if (undo.isNotEmpty()) {
-                            redo.addLast(field)
-                            apply(undo.removeLast(), false)
-                        }
-                    },
-                    enabled = !locked && undo.isNotEmpty(),
-                ) {
+                IconButton({ history(false) }, enabled = !locked && undo.isNotEmpty()) {
                     Icon(Icons.Rounded.Undo, "Undo")
                 }
-                IconButton(
-                    {
-                        if (redo.isNotEmpty()) {
-                            undo.addLast(field)
-                            apply(redo.removeLast(), false)
-                        }
-                    },
-                    enabled = !locked && redo.isNotEmpty(),
-                ) {
+                IconButton({ history(true) }, enabled = !locked && redo.isNotEmpty()) {
                     Icon(Icons.Rounded.Redo, "Redo")
                 }
                 IconButton({ font-- }, enabled = font > 11) {
@@ -281,30 +299,57 @@ fun SourceEditor(
             }
         }
         if (searching) {
-            OutlinedTextField(
-                find,
-                { find = it },
-                Modifier.fillMaxWidth(),
-                singleLine = true,
-                label = { Text("Find on page · $count matches") },
-                trailingIcon = { TextButton(::next, enabled = count > 0) { Text("Next") } },
-            )
-            if (!locked)
+            val position = when {
+                find.isEmpty() -> "Find on page"
+                match >= 0 -> "Match ${match + 1} of $count"
+                count == 0 -> "No matches"
+                else -> "$count on page"
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(
-                    replacement,
-                    { replacement = it },
-                    Modifier.fillMaxWidth(),
+                    find,
+                    { find = it },
+                    Modifier.weight(1f).testTag("documentFind"),
                     singleLine = true,
-                    label = { Text("Replace with") },
-                    trailingIcon = {
-                        TextButton(
-                            { apply(TextFieldValue(value.replace(find, replacement))) },
-                            enabled = count > 0,
-                        ) {
-                            Text("Replace all")
-                        }
-                    },
+                    label = { Text(position) },
+                    keyboardActions = androidx.compose.foundation.text.KeyboardActions(
+                        onDone = { navigate() }
+                    ),
                 )
+                IconButton({ navigate(true) }, enabled = count > 0) {
+                    Icon(Icons.Rounded.KeyboardArrowUp, "Previous match")
+                }
+                IconButton({ navigate() }, enabled = count > 0) {
+                    Icon(Icons.Rounded.KeyboardArrowDown, "Next match")
+                }
+                IconButton({ searching = false }) {
+                    Icon(Icons.Rounded.Close, "Close search")
+                }
+            }
+            if (!locked) {
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedTextField(
+                        replacement,
+                        { replacement = it },
+                        Modifier.width(142.dp).testTag("documentReplacement"),
+                        singleLine = true,
+                        label = { Text("Replace with") },
+                    )
+                    Row {
+                        TextButton({ replaceOne() }, enabled = count > 0) { Text("Replace") }
+                        TextButton({
+                            try {
+                                apply(TextFieldValue(search.replaceAll(replacement)))
+                            } catch (e: IllegalArgumentException) {
+                                issue = e.message ?: "Replacement is too large."
+                            }
+                        }, enabled = count > 0) { Text("Replace all") }
+                    }
+                }
+            }
         }
         if (issue.isNotBlank()) Text(issue, color = MaterialTheme.colorScheme.error)
         val query = if (searching) find else ""
@@ -313,6 +358,20 @@ fun SourceEditor(
             { apply(it) },
             Modifier.fillMaxWidth()
                 .then(if (full) Modifier.weight(1f) else Modifier)
+                .testTag("documentSource")
+                .semantics { contentDescription = "Document source" }
+                .onPreviewKeyEvent { event ->
+                    if (event.type != KeyEventType.KeyDown || !event.isCtrlPressed)
+                        return@onPreviewKeyEvent false
+                    when (event.key) {
+                        Key.F -> searching = true
+                        Key.G -> jump = true
+                        Key.Z -> if (!locked) history(event.isShiftPressed)
+                        Key.Y -> if (!locked) history(true)
+                        else -> return@onPreviewKeyEvent false
+                    }
+                    true
+                }
                 .focusRequester(focus),
             readOnly = locked,
             keyboardOptions =
@@ -325,7 +384,7 @@ fun SourceEditor(
                     lineHeight = (font + 7).sp,
                 ),
             visualTransformation = remember(code, query) { Highlight(code, query) },
-            minLines = 7,
+            minLines = if (full) 1 else 7,
             maxLines = if (full) Int.MAX_VALUE else 18,
             colors =
                 OutlinedTextFieldDefaults.colors(
@@ -333,7 +392,7 @@ fun SourceEditor(
                     focusedContainerColor = Ink,
                 ),
         )
-        if (code && !locked)
+        if (code && !locked && !(full && searching))
             Row(
                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),

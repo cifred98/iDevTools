@@ -672,13 +672,32 @@ async fn run(h: &Host, req: &Value) -> ResultBox<Value> {
             result.map_err(|_| "Install timed out. Check the iPhone before retrying.")??;
             json!("App installed")
         }
-        "files" | "browse" | "pull" | "push" | "replace" => {
+        "files" | "browse" | "pull" | "push" | "replace" | "fileAction" | "entryKinds" => {
             use idevice::afc::AfcClient;
             let mut afc = AfcClient::connect(h).await?;
             if arg.split('/').any(|s| s == "..") {
                 return Err("Invalid path".into());
             }
             match cmd {
+                "entryKinds" => {
+                    let names: Vec<String> =
+                        serde_json::from_str(req["data"].as_str().ok_or("Missing entries")?)?;
+                    let mut kinds = serde_json::Map::new();
+                    for name in names.into_iter().take(24) {
+                        if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\0']) {
+                            continue;
+                        }
+                        let path = format!("{}/{}", arg.trim_end_matches('/'), name);
+                        if let Ok(stat) = afc.get_file_info(path).await {
+                            kinds.insert(name, json!(stat.st_ifmt == "S_IFDIR"));
+                        }
+                    }
+                    Value::Object(kinds)
+                }
+                "fileAction" => {
+                    let data = req["data"].as_str().ok_or("Missing operation")?;
+                    transfer::file_action(&mut afc, arg, data).await?
+                }
                 "browse" => {
                     let stat = afc.get_file_info(arg).await?;
                     if stat.st_ifmt == "S_IFDIR" {
@@ -729,7 +748,7 @@ pub extern "system" fn Java_dev_idev_Link_execute(
         rt.block_on(async {
             if matches!(
                 req["cmd"].as_str(),
-                Some("installIpa" | "pull" | "push" | "replace" | "appReplace" | "backup" | "plistFile")
+                Some("installIpa" | "pull" | "push" | "fileAction" | "replace" | "appReplace" | "backup" | "plistFile")
             ) {
                 return run(&host, &req).await;
             }

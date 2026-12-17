@@ -143,13 +143,8 @@ fun PropertyList(fields: List<Property>, source: String, change: (String) -> Uni
     var count by remember(search) { mutableIntStateOf(30) }
     val filtered =
         fields.filter { it.key.contains(search, true) || it.value.contains(search, true) }
-    OutlinedTextField(
-        search,
-        { search = it },
-        Modifier.fillMaxWidth(),
-        label = { Text("Find key or value · ${filtered.size}") },
-        singleLine = true,
-    )
+    PanelSearch(search, "Find key or value · ${filtered.size}") { search = it }
+    if (filtered.isEmpty()) Text("No matching properties", color = Muted)
     filtered.take(count).forEach { field ->
         if (field.kind == "data" || remember(field) { field.encodedString() }) {
             DataField(field) {
@@ -429,13 +424,7 @@ fun PlistOverview(xml: java.io.File) {
                     (it.path.contains(query, true) || it.preview.contains(query, true))
             }
         }
-    OutlinedTextField(
-        query,
-        { query = it },
-        Modifier.fillMaxWidth(),
-        singleLine = true,
-        label = { Text("Search original · ${results.size} values") },
-    )
+    PanelSearch(query, "Search original · ${results.size} values") { query = it }
     FilterChip(binary, { binary = !binary }, { Text("Data only") })
     results.take(count).forEach {
         Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {

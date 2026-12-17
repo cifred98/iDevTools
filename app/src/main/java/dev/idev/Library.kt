@@ -124,24 +124,13 @@ fun Library(index: DbCopy, apps: JSONArray?, active: Boolean, open: (BackupFile)
             }
         }
     }
-    OutlinedTextField(
+    PanelSearch(
         query,
-        { filters[queryKey] = it },
-        Modifier.fillMaxWidth(),
-        placeholder = {
-            Text(
-                if (paths) "Search file paths"
-                else if (top) "Find app or domain" else "Search this folder"
-            )
-        },
-        singleLine = true,
-        shape = RoundedCornerShape(18.dp),
-        leadingIcon = { Icon(Icons.Rounded.Search, null) },
-        trailingIcon = {
-            if (query.isNotEmpty())
-                IconButton({ filters.remove(queryKey) }) { Icon(Icons.Rounded.Close, "Clear") }
-        },
-    )
+        if (paths) "Search file paths"
+        else if (top) "Find app or domain" else "Search this folder",
+    ) {
+        if (it.isEmpty()) filters.remove(queryKey) else filters[queryKey] = it
+    }
     if (top) {
         Row(
             Modifier.horizontalScroll(rememberScrollState()),
@@ -168,15 +157,28 @@ fun Library(index: DbCopy, apps: JSONArray?, active: Boolean, open: (BackupFile)
             }
         }
         if (paths) {
-            val results by
-                produceState<List<BackupFile>>(emptyList(), query, page, group) {
-                    value = emptyList()
+            val matches by
+                produceState<Result<List<BackupFile>>?>(null, index, query, page, group) {
+                    value = null
                     delay(180)
                     value =
-                        withContext(Dispatchers.IO) {
-                            index.findFiles(query, page, group ?: FileGroup.Any)
+                        try {
+                            Result.success(withContext(Dispatchers.IO) {
+                                index.findFiles(query, page, group ?: FileGroup.Any)
+                            })
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Result.failure(e)
                         }
                 }
+            val results = matches?.getOrNull().orEmpty()
+            when {
+                matches == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                matches?.isFailure == true -> Text("Could not search this backup index.")
+                results.isEmpty() -> Text("No files match this search and category.", color = Muted)
+                else -> Text("Page ${page + 1} · ${minOf(results.size, 50)} files", color = Muted)
+            }
             if (page > 0 || results.size > 50)
                 Row {
                     TextButton({ page-- }, enabled = page > 0) { Text("Previous") }
@@ -199,7 +201,7 @@ fun Library(index: DbCopy, apps: JSONArray?, active: Boolean, open: (BackupFile)
             return
         }
     }
-    key(at) {
+    key(index, at) {
         var items by remember { mutableStateOf<List<Entry>?>(null) }
         var failed by remember { mutableStateOf(false) }
         LaunchedEffect(index, at) {
@@ -211,6 +213,7 @@ fun Library(index: DbCopy, apps: JSONArray?, active: Boolean, open: (BackupFile)
         }
         val list = items
         if (failed) Text("This backup index could not be read.")
+        if (!failed && list == null) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (list != null) {
             val visible =
                 remember(list, names, query) {
@@ -229,7 +232,9 @@ fun Library(index: DbCopy, apps: JSONArray?, active: Boolean, open: (BackupFile)
                     else matches
                 }
             if (visible.isEmpty()) Text("No matching items", Modifier.padding(16.dp), color = Muted)
-            val scroll = remember { history.getOrPut(at) { LazyListState() } }
+            val scroll = remember(query) {
+                if (query.isEmpty()) history.getOrPut(at) { LazyListState() } else LazyListState()
+            }
             LazyColumn(state = scroll, contentPadding = PaddingValues(bottom = 32.dp)) {
                 itemsIndexed(visible) { i, item ->
                     val f = item.folder

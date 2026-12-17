@@ -54,6 +54,9 @@ class Editor : ComponentActivity() {
     @Composable
     private fun Workspace(s: Studio) {
         var tab by rememberSaveable { mutableIntStateOf(if (s.ready) 0 else 2) }
+        var expanded by rememberSaveable { mutableStateOf(false) }
+        val focusMode = tab == 0 && expanded
+        BackHandler(focusMode) { expanded = false }
         var latest by remember { mutableStateOf<Release?>(null) }
         var check by remember { mutableIntStateOf(0) }
         var unavailable by remember { mutableStateOf(false) }
@@ -99,34 +102,36 @@ class Editor : ComponentActivity() {
             Modifier.safeDrawingPadding().imePadding().padding(horizontal = 18.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Row(
-                Modifier.fillMaxWidth().padding(top = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                TextButton({ finish() }) { Text("‹ Back") }
-                Text(
-                    "Developer Studio",
-                    Modifier.weight(1f),
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-                Text(
-                    if (s.ready) "iOS  ·  ARM64" else "SETUP",
-                    color = lime,
-                    fontSize = 11.sp,
-                    letterSpacing = 1.sp,
-                )
-            }
-            Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                listOf("Source", "Signing", "SDK", "Store").forEachIndexed { index, name ->
-                    FilterChip(tab == index, { tab = index }, { Text(name) })
+            if (!focusMode) {
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton({ finish() }) { Text("‹ Back") }
+                    Text(
+                        "Developer Studio",
+                        Modifier.weight(1f),
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        if (s.ready) "iOS  ·  ARM64" else "SETUP",
+                        color = lime,
+                        fontSize = 11.sp,
+                        letterSpacing = 1.sp,
+                    )
+                }
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    listOf("Source", "Signing", "SDK", "Store").forEachIndexed { index, name ->
+                        FilterChip(tab == index, { tab = index }, { Text(name) })
+                    }
                 }
             }
             if (s.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-            if (s.status.isNotEmpty())
+            if (s.status.isNotEmpty() && !focusMode)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         s.status,
@@ -144,6 +149,8 @@ class Editor : ComponentActivity() {
                         enabled,
                         { pickSource.launch(all) },
                         { saveSource.launch(s.path.substringAfterLast('/')) },
+                        focusMode,
+                        { expanded = it },
                     )
                     key(s.github, s.path) {
                         OutlinedTextField(
@@ -169,38 +176,40 @@ class Editor : ComponentActivity() {
                                 ),
                         )
                     }
-                    OutlinedTextField(
-                        s.bundle,
-                        { s.edit(s.source, it) },
-                        Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        readOnly = !enabled,
-                        label = { Text("Bundle identifier") },
-                    )
-                    Row(
-                        Modifier.fillMaxWidth().padding(bottom = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Button(
-                            {
-                                if (!s.ready) tab = 2
-                                else
-                                    s.runJob("Building…") {
-                                        s.compile()
-                                        if (autoSign) s.provision.useSaved(device)
-                                        else "Built ${s.title} · unsigned"
-                                    }
-                            },
-                            Modifier.weight(1f),
-                            enabled = enabled,
+                    if (!focusMode) {
+                        OutlinedTextField(
+                            s.bundle,
+                            { s.edit(s.source, it) },
+                            Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            readOnly = !enabled,
+                            label = { Text("Bundle identifier") },
+                        )
+                        Row(
+                            Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Text(
-                                if (!s.ready) "Set up SDK"
-                                else if (autoSign) "Build & sign" else "Build"
-                            )
-                        }
-                        OutlinedButton({ tab = 1 }, Modifier.weight(1f), enabled = enabled) {
-                            Text(if (s.artifact != null) "Export" else "Signing")
+                            Button(
+                                {
+                                    if (!s.ready) tab = 2
+                                    else
+                                        s.runJob("Building…") {
+                                            s.compile()
+                                            if (autoSign) s.provision.useSaved(device)
+                                            else "Built ${s.title} · unsigned"
+                                        }
+                                },
+                                Modifier.weight(1f),
+                                enabled = enabled,
+                            ) {
+                                Text(
+                                    if (!s.ready) "Set up SDK"
+                                    else if (autoSign) "Build & sign" else "Build"
+                                )
+                            }
+                            OutlinedButton({ tab = 1 }, Modifier.weight(1f), enabled = enabled) {
+                                Text(if (s.artifact != null) "Export" else "Signing")
+                            }
                         }
                     }
                 }
@@ -470,12 +479,31 @@ class Editor : ComponentActivity() {
 }
 
 @Composable
-private fun ProjectToolbar(s: Studio, enabled: Boolean, open: () -> Unit, save: () -> Unit) {
+private fun ProjectToolbar(
+    s: Studio,
+    enabled: Boolean,
+    open: () -> Unit,
+    save: () -> Unit,
+    focusMode: Boolean,
+    expand: (Boolean) -> Unit,
+) {
     var importing by rememberSaveable { mutableStateOf(false) }
     var files by remember { mutableStateOf(false) }
     var repo by rememberSaveable { mutableStateOf("") }
     var ref by rememberSaveable { mutableStateOf("") }
     var folder by rememberSaveable { mutableStateOf("") }
+    if (focusMode) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                s.path.substringAfterLast('/'),
+                Modifier.weight(1f),
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            )
+            TextButton({ expand(false) }) { Text("Show tools") }
+        }
+        return
+    }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.weight(1f)) {
             TextButton({ files = true }, enabled = enabled) {
@@ -486,6 +514,13 @@ private fun ProjectToolbar(s: Studio, enabled: Boolean, open: () -> Unit, save: 
                 )
             }
             DropdownMenu(expanded = files, onDismissRequest = { files = false }) {
+                DropdownMenuItem(
+                    text = { Text("Focus editor") },
+                    onClick = {
+                        files = false
+                        expand(true)
+                    },
+                )
                 DropdownMenuItem(
                     text = { Text("Replace current source file…") },
                     onClick = {

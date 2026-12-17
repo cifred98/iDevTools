@@ -36,7 +36,9 @@ Screenshot updates have more latency than video. Touch stays active throughout. 
 - Follow roads uses OpenStreetMap driving directions from the public OSRM demo server. This sends up to 80 waypoint coordinates to router.project-osrm.org after you pause editing. Switch it off before placing stops for private, direct routing. Speed changes playback speed only. GPX imports start in direct mode and ignore track timestamps. Playback targets one update per second. Stop or completion requests restoration.
 - The map checks for a CurrentLocation dictionary in device information. The tested developer service supports simulation but has no verified live GPS readout. Without coordinates the app uses the last selected point or a world view.
 - Device and battery summaries refresh on opening. Performance collects samples while visible. Availability varies with the counters iOS exposes. Developer status, diagnostics, apps and media listings load automatically. Tap an app for its version, minimum iOS, file sharing flag and reported disk usage. Only some apps report sizes. The Performance panel derives transfer rates from successive samples. Diagnostics groups checks by component and identifies common crash fields. Freeze the log view to inspect a filtered snapshot while capture continues. Technical details previews the current section and can export its full report.
-- Files & media browses the AFC media area. Use breadcrumbs or Back to go up, search the current folder, filter media, reverse name order or switch layouts. Transfers use disk staging and chunked reads and writes. Uploads use unique names.
+- Files & media browses the AFC media area. Use breadcrumbs or Back to go up, search the current folder, filter media, reverse name order or switch layouts. Transfers use disk staging and chunked reads and writes. Tap **+** to create a folder, create a blank file or upload under a name you choose. The overflow menu next to an entry offers **Rename**, **Move** (navigate to a new folder, then **Move here**) and **Delete**. Deletion is permanent and limited to individual files or empty folders. Existing destination names are rejected. AFC provides no atomic no-replace guarantee here, so avoid concurrent changes from other clients. If interrupted, refresh before retrying.
+
+For the scope of the file-operation model checks and Android workflow tests, see [verification](verification/README.md).
 
 ## Editing files
 
@@ -56,9 +58,9 @@ Temporary workspaces are private to the app and excluded from Android backup. Us
 
 For an app file, **Save to iPhone** requests access to the matching Documents folder through File Sharing or to an app container when iOS permits it. The live file must still match the original. If access is denied, the file has changed, or the domain is shared or system-owned, use **Export copy** to keep the edit. The app does not restore data, decrypt encrypted backups or change encryption settings.
 
-The browser takes design cues from [Material Files](https://github.com/zhanghai/MaterialFiles) for path navigation and type-specific icons. The source editor adapts interaction patterns from [Squircle CE](https://github.com/massivemadness/Squircle-CE/releases), including a read-only switch, go-to-line dialog and editing shortcuts. These are native Compose implementations. Line navigation, search and undo operate on the current page. Leave full screen to save or export edits.
+The browser takes design cues from [Material Files](https://github.com/zhanghai/MaterialFiles) for path navigation and type-specific icons. The source editor adapts interaction patterns from [Squircle CE](https://github.com/massivemadness/Squircle-CE/releases), including a read-only switch, go-to-line dialog and editing shortcuts. These are native Compose implementations. Line navigation, search and undo operate on the current page. Leave full screen to save or export edits. Keyboard shortcuts: Ctrl+F for search, Ctrl+G for a line number, Ctrl+Z to undo and Ctrl+Shift+Z or Ctrl+Y to redo. Replace All is literal and page-scoped.
 
-SQLite editing uses an app-private temporary copy. Choose a table, search or sort its rows, then edit a text, integer or real value. Save or export before leaving the editor. Editing requires a standard row ID. BLOB and NULL cells are read-only. Files from an active database may omit changes in separate WAL files. Close the iPhone app before saving a database. The editor refuses replacement when live WAL, shared memory or journal files are detected. Unsaved changes are lost on navigation.
+SQLite editing uses an app-private temporary copy. Choose a table, search or sort its rows, then edit a text, integer or real value. Save or export before leaving the editor. Editing requires a standard row ID. BLOB and NULL cells are read-only. Files from an active database may omit changes in separate WAL files. Close the iPhone app before saving a database. The editor refuses replacement when live WAL, shared memory or journal files are detected. The app prompts before discarding edited documents during normal navigation. Drafts are in memory: save or export before disconnecting or closing the app.
 
 ## Build and test
 
@@ -86,11 +88,18 @@ adb shell am instrument -w -e class dev.idev.BridgeTest dev.idev.test/androidx.t
 
 | Trigger | Result |
 | --- | --- |
-| Pull request or feature branch | Tests and a debug APK artifact. No signing secrets. |
+| Pull request or ordinary feature branch push | Tests and a debug APK artifact. No signing secrets. |
+| Manual dispatch on `experimental/ui-files`, or a push there with commit title beginning `[experimental] ` | Tests and a separate, numbered experimental prerelease. |
 | Push to main or manual run on main | Tests and a rolling `nightly` prerelease with `iDevTools-nightly.apk`. |
 | Push a tag such as `v2.1.0` | Tests and a stable GitHub Release with `iDevTools-2.1.0.apk`, generated notes and a SHA-256 checksum. |
 
 Nightly installs alongside stable and uses separate app storage. Android version codes increase with the workflow run number. Each stable tag must point to a commit on main with a successful push build. Published stable releases are never replaced. Before signing is configured, main produces an unsigned workflow artifact and stable publication is blocked.
+
+### Experimental UI builds
+
+The experimental channel uses `com.idevice.location.experimental` and the label **iDevTools Experimental**. Install it alongside stable and nightly; each installation has separate app data and requires its own pairing. A published test run N has tag `experimental-N` and assets `iDevTools-2.0.0-experimental.N.apk` and its `.sha256`. It never uses the rolling nightly tag or becomes the latest stable release. Do not use a `v` tag for this channel.
+
+Run `bash scripts/verify-channels.sh` to check channel selection and simulated release guards offline. After preparing the native libraries and Studio, build an unsigned local experimental APK with `./gradlew :app:assembleRelease -Pexperimental -PreleaseNumber=1`. The usual signing configuration is required for CI to publish. Do not combine `-Pexperimental` with `-Pnightly` or `-PstudioPreview`.
 
 ### Set up signing once
 

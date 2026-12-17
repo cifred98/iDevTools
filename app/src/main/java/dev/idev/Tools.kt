@@ -609,6 +609,78 @@ class Tools : Application(), dev.idev.studio.StudioHost {
         }
     }
 
+    /** A single AFC session probes at most one screen of items after scrolling settles. */
+    suspend fun visibleKinds(dir: String, names: List<String>): Map<String, Boolean> {
+        val active = link ?: return emptyMap()
+        val snapshot = state.value.reports["browse"] as? JSONObject ?: return emptyMap()
+        if (snapshot.optString("path") != dir || state.value.busy) return emptyMap()
+        val kinds = active.call("entryKinds", dir, JSONArray(names.take(24)).toString()) as JSONObject
+        if (active !== link || snapshot !== state.value.reports["browse"]) return emptyMap()
+        return kinds.keys().asSequence().associateWith { kinds.getBoolean(it) }
+    }
+
+    /** Only operate on the displayed AFC directory. Takes ownership of a scratch upload. */
+    fun browserAction(action: String, dir: String, source: String, name: String, data: File? = null) {
+        val active = link
+        val snapshot = state.value
+        val listing = snapshot.reports["browse"] as? JSONObject
+        val upload = action == "push"
+        val staged = data?.takeIf { it.parentFile == scratchDir() && it.name.startsWith("edit-") }
+        val target = try {
+            require(active != null && snapshot.uid == active.uid && !snapshot.busy) {
+                "Reconnect your iPhone or wait for the current operation."
+            }
+            require(listing?.optString("path") == dir && listing.has("entries")) {
+                "Folder changed. Select the item again."
+            }
+            require(if (upload) staged != null && staged.isFile else data == null)
+            val path = checkedFileAction(action, dir, source, name)
+            val names = listing.browserNames()
+            if (action == "delete") require(source.substringAfterLast('/') in names) {
+                "Item moved. Refresh the folder."
+            } else browserNameError(name, names)?.let { throw IllegalArgumentException(it) }
+            path
+        } catch (e: IllegalArgumentException) {
+            staged?.delete()
+            return message("Unable to update folder • " + (e.message ?: "Invalid file operation."))
+        }
+        val current = ++operation
+        val screenTicket = ticket
+        val foreground = upload && task == null && snapshot.task.isEmpty()
+        state.update { it.copy(busy = true, status = "Updating folder…", task = if (foreground) "push" else it.task) }
+        scope.launch {
+            var completed = false
+            try {
+                if (foreground) startForegroundService(Intent(this@Tools, Work::class.java))
+                val args = JSONObject().put("action", action).put("source", source).put("file", staged?.path)
+                val result = active.call("fileAction", target, args.toString())
+                completed = true
+                if (active !== link || current != operation) return@launch
+                val latest = active.call("browse", dir)
+                if (active === link && current == operation) {
+                    if (ticket == screenTicket) {
+                        publish("browse", latest)
+                        message(result.toString())
+                    } else if (state.value.reports["browse"] === listing) {
+                        state.update { it.copy(reports = it.reports + ("browse" to latest)) }
+                    }
+                }
+            } catch (e: Exception) {
+                if (active === link && current == operation) {
+                    message(if (completed) "Change saved. Refresh the folder to see it."
+                            else "Unable to update folder • ${e.message}. Refresh before retrying.")
+                }
+            } finally {
+                staged?.delete()
+                if (active === link && current == operation) state.update { it.copy(busy = false) }
+                if (foreground && current == operation && state.value.task == "push") {
+                    state.update { it.copy(task = "") }
+                    stopService(Intent(this@Tools, Work::class.java))
+                }
+            }
+        }
+    }
+
     fun command(cmd: String, arg: String = "", data: String = "") {
         val l = link ?: return message("Connect your iPhone first.")
         if (state.value.busy) return
@@ -789,7 +861,10 @@ class Tools : Application(), dev.idev.studio.StudioHost {
 
     suspend fun replaceDocument(path: String, original: File, updated: File) {
         val l = checkNotNull(link)
-        check(state.value.file === original && !state.value.busy)
+        check(state.value.file === original && !state.value.busy &&
+            (state.value.reports["browse"] as? JSONObject)?.optString("path") == path) {
+            "The open file changed. Reopen it before saving."
+        }
         val data =
             withContext(Dispatchers.Default) {
                 JSONObject().put("old", original.path).put("new", updated.path).toString()
@@ -803,7 +878,7 @@ class Tools : Application(), dev.idev.studio.StudioHost {
         }
         if (l !== link || state.value.file !== original) {
             updated.delete()
-            return
+            error("Connection or file changed. Verify the saved file on your iPhone.")
         }
         original.delete()
         state.update {

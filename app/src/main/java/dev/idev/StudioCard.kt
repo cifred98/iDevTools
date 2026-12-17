@@ -14,6 +14,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import dev.idev.studio.Editor
 
 @Composable
@@ -41,17 +42,18 @@ fun StudioCard(t: Tools, s: State) {
         }
     val supported = android.os.Build.SUPPORTED_64_BIT_ABIS.contains("arm64-v8a")
     CardBox {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
             BadgeIcon(Icons.Rounded.Code, Mint)
             Text("Developer Studio", Modifier.weight(1f), fontWeight = FontWeight.Bold)
             if (supported)
-                TextButton({ studio.launch(Intent(t, Editor::class.java)) }) { Text("Open") }
+                FilledTonalButton({ studio.launch(Intent(t, Editor::class.java)) }) { Text("Open") }
         }
         Text(
             if (supported) "Build and sign Swift, Objective-C and C apps"
             else "Building and signing require an ARM64 Android device.",
             color = Muted,
         )
+        if (s.installing) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (s.installStatus.isNotEmpty()) Text(s.installStatus, color = Mint)
         val uri = pending
         if (uri == null) {

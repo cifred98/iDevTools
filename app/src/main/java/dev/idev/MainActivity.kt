@@ -15,6 +15,8 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.*
 import androidx.compose.ui.unit.*
 import kotlinx.coroutines.*
@@ -38,13 +40,17 @@ class MainActivity : ComponentActivity() {
                         secondaryContainer = Color(0xff24453e),
                         onSecondaryContainer = Mint,
                         surfaceContainer = Panel,
-                        outline = Color(0xff40434b),
+                        primaryContainer = Color(0xff294630),
+                        onPrimaryContainer = Mint,
+                        onSurfaceVariant = Muted,
+                        outline = Color(0xff87958b),
+                        outlineVariant = Color(0xff404b44),
                         background = Ink,
                         surface = Panel,
                         onSurface = Color.White,
                     )
             ) {
-                Surface(Modifier.fillMaxSize(), color = Ink) { Console(tools) }
+                Surface(Modifier.fillMaxSize(), color = Ink) { DocumentGuard { Console(tools) } }
             }
         }
         if (
@@ -105,7 +111,7 @@ fun Action(label: String, doIt: () -> Unit) {
         onClick = doIt,
         colors =
             ButtonDefaults.filledTonalButtonColors(
-                containerColor = Color(0xff262933),
+                containerColor = MaterialTheme.colorScheme.secondaryContainer,
                 contentColor = Mint,
             ),
     ) {
@@ -118,7 +124,7 @@ fun Confirm(title: String, text: String, positive: String, cancel: () -> Unit, a
     AlertDialog(
         onDismissRequest = cancel,
         title = { Text(title) },
-        text = { Text(text) },
+        text = { Text(text, Modifier.verticalScroll(rememberScrollState())) },
         confirmButton = { TextButton(accept) { Text(positive) } },
         dismissButton = { TextButton(cancel) { Text("Cancel") } },
     )
@@ -127,14 +133,18 @@ fun Confirm(title: String, text: String, positive: String, cancel: () -> Unit, a
 @Composable
 fun Console(t: Tools) {
     val s by t.state.collectAsState()
+    val initialStatus = remember { State().status }
     var page by rememberSaveable { mutableIntStateOf(-1) }
-    var advanced by remember { mutableStateOf(false) }
+    var advanced by rememberSaveable { mutableStateOf(false) }
     var confirm by remember(s.uid, s.transport) { mutableStateOf<Pair<String, () -> Unit>?>(null) }
+    val guarded = LocalDocumentGuard.current
     fun go(index: Int) {
         if (index == page) return
-        if (s.task == "screen") t.stop()
-        page = index
-        t.clearResult()
+        guarded {
+            if (t.state.value.task == "screen") t.stop()
+            page = index
+            t.clearResult()
+        }
     }
     BackHandler(page >= 0) { go(-1) }
     val localPermission =
@@ -174,8 +184,9 @@ fun Console(t: Tools) {
     LaunchedEffect(page, s.uid, s.transport, s.task, visible) {
         if (visible && s.uid != null && s.task.isEmpty()) t.refreshPanel(page)
     }
-    val scroll = rememberScrollState()
-    LaunchedEffect(page) { scroll.scrollTo(0) }
+    // Keep the dashboard position when returning from a tool.
+    val homeScroll = rememberScrollState()
+    val scroll = if (page < 0) homeScroll else key(page) { rememberScrollState() }
     var full by remember(page, s.task) { mutableStateOf(false) }
     BackHandler(full) { full = false }
     val window = (androidx.compose.ui.platform.LocalContext.current as android.app.Activity).window
@@ -195,7 +206,7 @@ fun Console(t: Tools) {
             }
         }
     }
-    Column(Modifier.fillMaxSize()) {
+    ShellFrame(page, !full && s.task != "screen", ::go) {
         Column(
             if (full) Modifier.fillMaxSize().background(Color.Black)
             else
@@ -211,12 +222,12 @@ fun Console(t: Tools) {
         ) {
             if (!full) {
                 Row(
-                    Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                    Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (page >= 0)
                         IconButton({
-                            if (page == 8) owner.onBackPressedDispatcher.onBackPressed() else go(-1)
+                            owner.onBackPressedDispatcher.onBackPressed()
                         }) {
                             Icon(Icons.Rounded.ArrowBack, "Back")
                         }
@@ -224,7 +235,9 @@ fun Console(t: Tools) {
                         if (page < 0) "iDevTools" else toolNames[page],
                         fontSize = if (page < 0) 30.sp else 21.sp,
                         fontWeight = FontWeight.Bold,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).semantics { heading() },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         s.transport.ifEmpty { "OFFLINE" },
@@ -242,12 +255,14 @@ fun Console(t: Tools) {
                             s.status.startsWith("Connect your") ||
                             s.status.startsWith("DisplayService"))
                 )
-                    Text(s.status, color = MaterialTheme.colorScheme.error)
+                    ShellNotice(s.status, MaterialTheme.colorScheme.error)
                 else if (
                     page >= 0 &&
                         (s.busy && !s.status.startsWith("Requesting") ||
                             s.status in
                                 listOf(
+                                    "Folder created", "File created", "Uploaded", "Renamed", "Moved", "Deleted",
+                                    "Change saved. Refresh the folder to see it.",
                                     "Simulated",
                                     "Real location restored",
                                     "Close requested",
@@ -255,7 +270,7 @@ fun Console(t: Tools) {
                                     "Shutdown requested",
                                 ))
                 )
-                    Text(s.status, color = Mint)
+                    ShellNotice(s.status, Mint)
                 if (
                     s.task !in listOf("", "pull") &&
                         !(page == 6 && s.task == "gps") &&
@@ -290,7 +305,10 @@ fun Console(t: Tools) {
                 return@Column
             }
             Column(
-                Modifier.verticalScroll(scroll),
+                Modifier.align(Alignment.CenterHorizontally)
+                    .widthIn(max = 920.dp)
+                    .fillMaxWidth()
+                    .verticalScroll(scroll),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 if (page < 0) {
@@ -309,7 +327,7 @@ fun Console(t: Tools) {
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 24.sp,
                         )
-                        if (s.uid == null || s.setup != null || s.status.startsWith("Unable"))
+                        if ((s.uid == null && s.status != initialStatus) || s.setup != null || s.status.startsWith("Unable"))
                             Text(s.status, color = Muted)
                         if (s.uid != null) {
                             val info = s.reports["info"] as? JSONObject
@@ -370,11 +388,8 @@ fun Console(t: Tools) {
                             }
                         }
                         if (s.uid == null)
-                            Text(
-                                "Use a data cable. Allow USB access on Android, then tap Trust on the iPhone.",
-                                fontSize = 14.sp,
-                            )
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            ConnectionSteps()
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             if (s.uid == null || s.setup != null)
                                 Button({ if (s.uid == null) t.scan() else t.checkSetup() }) {
                                     Text(if (s.uid == null) "Connect USB" else "Check setup")
@@ -438,6 +453,11 @@ fun Console(t: Tools) {
                                         t.prefs.edit().putInt("idle", v.toInt()).apply()
                                     },
                                     valueRange = 1f..60f,
+                                    steps = 58,
+                                    modifier = Modifier.semantics {
+                                        contentDescription = "Disconnect after inactivity"
+                                        stateDescription = "${s.idle} minutes"
+                                    },
                                 )
                             }
                         }
@@ -504,33 +524,6 @@ fun Console(t: Tools) {
                 Spacer(Modifier.height(20.dp))
             }
         }
-        if (
-            !full &&
-                s.task != "screen" &&
-                androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp >= 570
-        ) {
-            NavigationBar(containerColor = Panel, tonalElevation = 0.dp) {
-                listOf(-1, 6, 7, 8).forEachIndexed { i, id ->
-                    val name = listOf("Home", "GPS", "Screen", "Files")[i]
-                    NavigationBarItem(
-                        selected = page == id || (id == -1 && page !in listOf(6, 7, 8)),
-                        onClick = { if (page != id) go(id) },
-                        label = { Text(name) },
-                        icon = {
-                            Icon(
-                                listOf(
-                                    Icons.Rounded.Dashboard,
-                                    Icons.Rounded.Map,
-                                    Icons.Rounded.ScreenShare,
-                                    Icons.Rounded.Folder,
-                                )[i],
-                                null,
-                            )
-                        },
-                    )
-                }
-            }
-        }
     }
     s.switchTo?.let {
         Confirm(
@@ -538,7 +531,7 @@ fun Console(t: Tools) {
             "Stop ${s.task.ifEmpty{"current tasks"}} on ${s.name} and switch devices?",
             "Switch",
             t::cancelSwitch,
-            t::switch,
+            { guarded { if (t.state.value.switchTo == it) t.switch() } },
         )
     }
     confirm?.let { (label, fn) ->
@@ -597,11 +590,10 @@ fun ToolPage(page: Int, t: Tools, s: State, ask: (String, () -> Unit) -> Unit) {
                     if (s.setup != null) Action("Retry setup") { t.checkSetup() }
                 }
                 3 -> {
-                    var section by remember {
+                    var section by rememberSaveable {
                         mutableStateOf(if (s.task == "logs") "Logs" else "System")
                     }
-                    Row(
-                        Modifier.horizontalScroll(rememberScrollState()),
+                    FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         for (item in listOf("System", "Crashes", "Logs")) FilterChip(
@@ -647,7 +639,7 @@ fun ToolPage(page: Int, t: Tools, s: State, ask: (String, () -> Unit) -> Unit) {
                     }
                 }
                 4 -> {
-                    var kind by remember { mutableStateOf("apps") }
+                    var kind by rememberSaveable { mutableStateOf("apps") }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         for (option in listOf("apps", "processes")) FilterChip(
                             kind == option,
@@ -704,13 +696,12 @@ fun ToolPage(page: Int, t: Tools, s: State, ask: (String, () -> Unit) -> Unit) {
                             color = Muted,
                         )
                     if (s.uid == null || s.task.isNotEmpty() || s.busy) return@CardBox
-                    Row(
+                    FlowRow(
                         Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         FilledTonalButton(
                             { ask("Restart ${s.name} now?") { run("restart") } },
-                            Modifier.weight(1f),
                         ) {
                             Icon(Icons.Rounded.RestartAlt, null)
                             Text(" Restart")
@@ -723,7 +714,6 @@ fun ToolPage(page: Int, t: Tools, s: State, ask: (String, () -> Unit) -> Unit) {
                                     run("shutdown")
                                 }
                             },
-                            Modifier.weight(1f),
                         ) {
                             Text("Shut down", color = MaterialTheme.colorScheme.error)
                         }
@@ -752,7 +742,7 @@ private fun DeviceIp(t: Tools, uid: String, name: String, saved: String?, usb: B
         onDismissRequest = { editing = false },
         title = { Text("Connect to $name") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("Enter the iPhone’s Tailscale or local IPv4 address. It will be saved for automatic reconnection. USB takes priority.")
                 OutlinedTextField(
                     value, { value = it }, singleLine = true,
@@ -776,5 +766,33 @@ private fun DeviceIp(t: Tools, uid: String, name: String, saved: String?, usb: B
             }, enabled = valid) { Text(if (usb) "Save" else "Save & connect") }
         },
         dismissButton = { TextButton({ editing = false }) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun ConnectionSteps() {
+    listOf(
+        "Unlock your iPhone and connect it with a USB data cable.",
+        "Allow USB access on Android, then tap Trust on the iPhone.",
+    ).forEachIndexed { index, step ->
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("${index + 1}.", color = Mint, fontWeight = FontWeight.Bold)
+            Text(step, style = MaterialTheme.typography.bodyMedium)
+        }
+    }
+}
+
+@Composable
+private fun ShellNotice(message: String, tone: Color) {
+    Text(
+        message,
+        Modifier.fillMaxWidth()
+            .heightIn(max = 84.dp)
+            .background(tone.copy(alpha = .09f), RoundedCornerShape(12.dp))
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .semantics { liveRegion = LiveRegionMode.Polite },
+        color = tone,
+        style = MaterialTheme.typography.bodyMedium,
     )
 }

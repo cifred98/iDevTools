@@ -363,6 +363,22 @@ private fun SqlPanel(db: DbCopy, changed: () -> Unit) {
     }
 }
 
+// Allow extensionless and custom text formats without treating arbitrary binary as text.
+fun editableDocument(path: String, source: File): Boolean = runCatching {
+    val prefix = source.inputStream().use { it.readNBytes(4096) }
+    val head = prefix.decodeToString()
+    when {
+        head.startsWith("SQLite format 3") || head.startsWith("bplist") -> true
+        path.endsWith(".plist", ignoreCase = true) -> true
+        head.any { it.code < 32 && it !in "\t\r\n\u000C" } -> false
+        else -> {
+            // Validate the first complete page, never a truncated multibyte character.
+            Pages(source).read(0)
+            true
+        }
+    }
+}.getOrDefault(false)
+
 @Composable
 fun DocumentEditor(
     t: Tools,
@@ -373,7 +389,9 @@ fun DocumentEditor(
     origin: String? = null,
 ) {
     val ext = path.substringAfterLast('.', "").lowercase()
-    val head = remember(source) { source.inputStream().use { it.readNBytes(16).decodeToString() } }
+    val head = remember(source) {
+        runCatching { source.inputStream().use { it.readNBytes(16).decodeToString() } }.getOrDefault("")
+    }
     val sql = head.startsWith("SQLite format 3")
     val binary = head.startsWith("bplist")
     val plist = binary || ext == "plist" || head.startsWith("<plist")
@@ -382,31 +400,7 @@ fun DocumentEditor(
             head.trimStart().let { it.startsWith("[") || it.startsWith("{") } &&
                 !plist &&
                 ext.isEmpty()
-    if (
-        !sql &&
-            !json &&
-            !plist &&
-            ext !in
-                setOf(
-                    "txt",
-                    "strings",
-                    "log",
-                    "md",
-                    "json",
-                    "xml",
-                    "yaml",
-                    "yml",
-                    "csv",
-                    "ini",
-                    "conf",
-                    "gpx",
-                    "html",
-                    "js",
-                    "css",
-                    "swift",
-                )
-    )
-        return
+    if (!remember(path, source) { editableDocument(path, source) }) return
     key(path, source) {
         var db by remember { mutableStateOf<DbCopy?>(null) }
         var content by remember { mutableStateOf<String?>(null) }
@@ -417,6 +411,9 @@ fun DocumentEditor(
         val device = remember { state.uid }
         val baseline = remember { mutableStateOf(source) }
         var saving by remember { mutableStateOf(false) }
+        var processing by remember { mutableStateOf(false) }
+        val busy = saving || processing
+        GuardEdits(path, dirty, busy)
         val app = domain?.appId()
         val writable =
             (origin == null || origin == device) &&
@@ -463,7 +460,12 @@ fun DocumentEditor(
                     return@withContext it.checkpoint()
                 }
                 val text = t.scratch()
-                pages!!.write(text)
+                try {
+                    pages!!.write(text)
+                } catch (e: Exception) {
+                    text.delete()
+                    throw e
+                }
                 if (json)
                     try {
                         Link().call("validateJson", text.path)
@@ -476,6 +478,9 @@ fun DocumentEditor(
                 try {
                     convertFile(text, out, binary)
                     out
+                } catch (e: Exception) {
+                    out.delete()
+                    throw e
                 } finally {
                     text.delete()
                 }
@@ -484,6 +489,7 @@ fun DocumentEditor(
             rememberLauncherForActivityResult(CreateDocument("application/octet-stream")) { uri ->
                 if (uri != null)
                     scope.launch {
+                        processing = true
                         runCatching {
                                 val data = output()
                                 try {
@@ -498,6 +504,7 @@ fun DocumentEditor(
                             }
                             .onSuccess { note = "Copy saved" }
                             .onFailure { note = "Could not save. Check the document format." }
+                        processing = false
                     }
             }
         archive?.let { ArchiveViewer(source, it) }
@@ -523,26 +530,29 @@ fun DocumentEditor(
         if (content != null || db != null)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (writable)
-                    Button({ confirm = true }, enabled = dirty && !saving && !state.busy) {
+                    Button({ confirm = true }, enabled = dirty && !busy && !state.busy) {
                         Text(if (saving) "Saving…" else "Save to iPhone")
                     }
-                OutlinedButton({ export.launch(path.substringAfterLast('/')) }, enabled = !saving) {
+                OutlinedButton({ export.launch(path.substringAfterLast('/')) }, enabled = !busy) {
                     Text("Export copy")
                 }
                 if (json || plist)
                     TextButton({
+                        processing = true
                         scope.launch {
                             runCatching { output().delete() }
                                 .onSuccess {
                                     note = if (json) "Valid JSON" else "Valid property list"
                                 }
                                 .onFailure { note = it.message ?: "Invalid document" }
+                            processing = false
                         }
-                    }) {
+                    }, enabled = !busy) {
                         Text("Validate")
                     }
             }
-        if (dirty) Text("Unsaved changes", color = Muted)
+        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (dirty) Text("Unsaved changes", color = MaterialTheme.colorScheme.primary)
         if (confirm)
             Confirm(
                 "Replace file on ${state.name}?",
@@ -586,6 +596,7 @@ fun DocumentEditor(
                         }
                         .onSuccess {
                             note = "Saved to iPhone"
+                            pages?.markSaved()
                             dirty = false
                         }
                         .onFailure {
@@ -596,14 +607,16 @@ fun DocumentEditor(
                 }
             }
         var overview by remember { mutableStateOf(true) }
+        // Keep per-page undo across validation, export and overview switches.
+        val history = remember(number) { DocumentHistory() }
         val multi = plist && (number > 0 || pages?.hasNext == true)
-        if (multi && !saving)
+        if (multi && !busy)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(overview, { overview = true }, { Text("Original overview") })
                 FilterChip(!overview, { overview = false }, { Text("Edit pages") })
             }
-        if (!saving && multi && overview) PlistOverview(xml)
-        else if (!saving) {
+        if (!busy && multi && overview) PlistOverview(xml)
+        else if (!busy) {
             pages?.let { doc ->
                 if (number > 0 || doc.hasNext)
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -627,10 +640,11 @@ fun DocumentEditor(
                         plist || json || ext in setOf("xml", "html", "gpx"),
                         json && number == 0 && pages?.hasNext == false,
                         plist,
+                        history,
                     ) {
                         pages?.change(it)
                         content = it
-                        dirty = true
+                        dirty = pages?.dirty == true
                         note = ""
                     }
                 }

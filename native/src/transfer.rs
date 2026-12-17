@@ -116,3 +116,156 @@ pub async fn transfer(afc: &mut AfcClient, cmd: &str, path: &str, data: &str) ->
     }
     Ok(json!(if cmd == "replace" { "Saved" } else { &temp }))
 }
+
+// Browser mutations use only the already paired, media-scoped AFC client, never House Arrest.
+fn checked_parent(path: &str) -> ResultBox<&str> {
+    let relative = path.strip_prefix('/').ok_or("Expected an absolute path")?;
+    if relative.split('/').any(|part| {
+        part.is_empty()
+            || part.len() > 255
+            || part == "."
+            || part == ".."
+            || part.trim() != part
+            || part
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '\\' | ':'))
+    }) {
+        return Err("Invalid file path".into());
+    }
+    let (parent, _) = path.rsplit_once('/').ok_or("Missing folder")?;
+    Ok(if parent.is_empty() { "/" } else { parent })
+}
+
+async fn check_folder(afc: &mut AfcClient, dir: &str) -> ResultBox<()> {
+    // Refuse to walk through an alias, including on destructive operations.
+    for (i, _) in dir
+        .match_indices('/')
+        .skip(1)
+        .chain(std::iter::once((dir.len(), "")))
+    {
+        if afc.get_file_info(&dir[..i]).await?.st_ifmt != "S_IFDIR" {
+            return Err("Choose a real folder, not a link".into());
+        }
+    }
+    Ok(())
+}
+
+async fn require_missing(afc: &mut AfcClient, target: &str) -> ResultBox<()> {
+    // A permission failure or transport error is not evidence that a name is free.
+    match afc.get_file_info(target).await {
+        Err(idevice::IdeviceError::Afc(idevice::afc::errors::AfcError::ObjectNotFound)) => Ok(()),
+        Ok(_) => Err("Name already in use. Refresh and choose another name.".into()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+pub async fn file_action(afc: &mut AfcClient, target: &str, data: &str) -> ResultBox<Value> {
+    let params: Value = serde_json::from_str(data)?;
+    let op = params["action"].as_str().ok_or("Missing action")?;
+    let source = params["source"].as_str().ok_or("Missing source")?;
+    let dir = checked_parent(target)?;
+    check_folder(afc, dir).await?;
+    if matches!(op, "delete" | "rename") {
+        let parent = checked_parent(source)?;
+        if parent != dir {
+            check_folder(afc, parent).await?;
+        }
+        let stat = afc.get_file_info(source).await?;
+        if !matches!(stat.st_ifmt.as_str(), "S_IFREG" | "S_IFDIR") {
+            return Err("Only regular files and folders can be changed".into());
+        }
+        if op == "delete" {
+            if source != target {
+                return Err("Selection changed".into());
+            }
+            if stat.st_ifmt == "S_IFDIR"
+                && afc
+                    .list_dir(source)
+                    .await?
+                    .iter()
+                    .any(|s| s != "." && s != ".." && !s.is_empty())
+            {
+                return Err("Only empty folders can be deleted".into());
+            }
+            afc.remove(source).await?; // Non-recursive even if another item appeared.
+            return Ok(json!("Deleted"));
+        }
+        if target.starts_with(&format!("{source}/")) || source == target {
+            return Err("Invalid move".into());
+        }
+        require_missing(afc, target).await?;
+        afc.rename(source, target).await?;
+        return Ok(json!(if parent == dir { "Renamed" } else { "Moved" }));
+    }
+    if !source.is_empty() {
+        return Err("Unexpected source".into());
+    }
+    require_missing(afc, target).await?;
+    if op == "mkdir" {
+        afc.mk_dir(target).await?;
+        return Ok(json!("Folder created"));
+    }
+    // Never open the requested destination for truncation. Stage bytes in a fresh sibling,
+    // verify before publishing, and narrow the AFC check-to-rename race as much as possible.
+    let temp = match op {
+        "push" => {
+            let local = params["file"].as_str().ok_or("Missing upload")?;
+            transfer(afc, "push", dir, local)
+                .await?
+                .as_str()
+                .ok_or("Missing staging path")?
+                .to_owned()
+        }
+        "create" => {
+            let name = format!(
+                "{}/idev-{}.tmp",
+                dir.trim_end_matches('/'),
+                uuid::Uuid::new_v4()
+            );
+            afc.open(&name, AfcFopenMode::WrOnly).await?.close().await?;
+            name
+        }
+        _ => return Err("Unknown file operation".into()),
+    };
+    let result: ResultBox<()> = async {
+        if op == "push" {
+            copy_or_compare(
+                afc,
+                &temp,
+                params["file"].as_str().ok_or("Missing upload")?,
+                true,
+            )
+            .await?;
+        } else if afc.get_file_info(&temp).await?.size != 0 {
+            return Err("Could not create an empty file".into());
+        }
+        require_missing(afc, target).await?;
+        afc.rename(&temp, target).await?;
+        Ok(())
+    }
+    .await;
+    if let Err(error) = result {
+        let _ = afc.remove(&temp).await;
+        return Err(error);
+    }
+    Ok(json!(if op == "push" {
+        "Uploaded"
+    } else {
+        "File created"
+    }))
+}
+
+#[cfg(test)]
+mod browser_tests {
+    use super::checked_parent;
+    #[test]
+    fn only_absolute_leaf_paths_are_mutable() {
+        assert_eq!(checked_parent("/notes.txt").unwrap(), "/");
+        assert_eq!(checked_parent("/folder/é.md").unwrap(), "/folder");
+        for bad in [
+            "", "/", "../a", "/a/..", "//b", "/a/./b", "/a/", "/x\0y", "/x\\y", "/temp ",
+        ] {
+            assert!(checked_parent(bad).is_err(), "accepted {bad:?}");
+        }
+    }
+}
