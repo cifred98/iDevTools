@@ -7,6 +7,9 @@ import androidx.activity.result.contract.ActivityResultContracts.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -198,6 +201,7 @@ fun ColumnScope.LocationPanel(
         }
     }
     var pane by remember(routing, active) { mutableStateOf("") }
+    val stopsScroll = rememberLazyListState()
     val chosen = draft.selected.value
     fun place(g: Geo) {
         if (active) return
@@ -568,37 +572,37 @@ fun ColumnScope.LocationPanel(
                     if (pane == "Stops" && path.isEmpty())
                         Text("Tap on the map to add stops.", color = Muted)
                     if (path.isNotEmpty() && !active && pane == "Stops") {
-                        var start by remember { mutableIntStateOf(0) }
-                        LaunchedEffect(path.size) { start = min(start, (path.lastIndex / 5) * 5) }
                         fun moveStop(from: Int, to: Int) {
                             path = path.toMutableList().apply { add(to, removeAt(from)) }
-                            start = to / 5 * 5
                         }
-                        for (i in start until min(start + 5, path.size)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    "${i+1}   %.5f, %.5f".format(path[i].lat, path[i].lon),
-                                    Modifier.weight(1f)
-                                        .clickable {
-                                            pin = path[i]
-                                            pane = ""
-                                        }
-                                        .padding(vertical = 10.dp),
-                                )
-                                IconButton({ moveStop(i, i - 1) }, enabled = i > 0) {
-                                    Icon(Icons.Rounded.ArrowUpward, "Move earlier")
-                                }
-                                IconButton({ moveStop(i, i + 1) }, enabled = i < path.lastIndex) {
-                                    Icon(Icons.Rounded.ArrowDownward, "Move later")
-                                }
-                                IconButton({ path = path.toMutableList().apply { removeAt(i) } }) {
-                                    Icon(Icons.Rounded.DeleteOutline, "Remove stop")
+                        LazyColumn(
+                            Modifier.fillMaxWidth().heightIn(max = 320.dp),
+                            state = stopsScroll,
+                        ) {
+                            itemsIndexed(path) { i, stop ->
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        "${i + 1}   %.5f, %.5f".format(java.util.Locale.US, stop.lat, stop.lon),
+                                        Modifier.weight(1f)
+                                            .clickable {
+                                                pin = stop
+                                                pane = ""
+                                            }
+                                            .padding(vertical = 10.dp),
+                                    )
+                                    IconButton({ moveStop(i, i - 1) }, enabled = i > 0) {
+                                        Icon(Icons.Rounded.ArrowUpward, "Move stop ${i + 1} earlier")
+                                    }
+                                    IconButton({ moveStop(i, i + 1) }, enabled = i < path.lastIndex) {
+                                        Icon(Icons.Rounded.ArrowDownward, "Move stop ${i + 1} later")
+                                    }
+                                    IconButton({ path = path.toMutableList().apply { removeAt(i) } }) {
+                                        Icon(Icons.Rounded.DeleteOutline, "Remove stop ${i + 1}")
+                                    }
                                 }
                             }
                         }
                         FlowRow {
-                            if (start > 0) TextButton({ start -= 5 }) { Text("Previous") }
-                            if (start + 5 < path.size) TextButton({ start += 5 }) { Text("Next") }
                             TextButton({ path = path.reversed() }) { Text("Reverse") }
                             TextButton({
                                 path = emptyList()
