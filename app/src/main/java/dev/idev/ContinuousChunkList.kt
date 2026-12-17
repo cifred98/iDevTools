@@ -118,7 +118,9 @@ internal fun <T> ContinuousChunkList(
                 Spacer(Modifier.fillMaxWidth().height(48.dp))
             }
         }
-        item(key = "status") {
+        // The footer becomes a real row on append. Keeping its index as the key
+        // prevents LazyColumn from trying to hold the viewport at a moving footer.
+        item(key = dataCount) {
             val knownEnd = end
             val page = dataCount / chunkSize
             when {

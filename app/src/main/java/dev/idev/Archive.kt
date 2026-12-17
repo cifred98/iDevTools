@@ -64,49 +64,41 @@ suspend fun inspectArchive(source: File, offset: Int) =
 
 @Composable
 fun ArchiveViewer(source: File, initial: JSONObject) {
-    var offset by remember(source) { mutableIntStateOf(0) }
     val count = initial.optInt("count")
-    val result by
-        produceState<JSONObject?>(initial, offset) {
-            value =
-                if (offset == 0) initial
-                else
-                    withContext(Dispatchers.IO) {
-                        runCatching { inspectArchive(source, offset) }.getOrNull()
-                    }
-        }
-    Text("Keyed archive · Read only", color = Mint)
+    Text("Keyed archive · Read only · $count objects", color = Mint)
     initial.optJSONObject("top")?.let { ReportFields(it) }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        TextButton({ offset -= 16 }, enabled = offset > 0) { Text("Previous") }
-        Text("${offset+1}–${minOf(offset+16,count)} of $count", Modifier.weight(1f))
-        TextButton({ offset += 16 }, enabled = offset + 16 < count) { Text("Next") }
-    }
-    val list = result?.optJSONArray("objects")
-    if (list == null) Text("Unable to read these objects.")
-    else
-        for (i in 0 until list.length()) {
-            val obj = list.getJSONObject(i)
-            val raw = obj.opt("value")
-            val title =
-                "#" +
-                    obj.optInt("index") +
-                    "  " +
-                    if (!obj.isNull("class")) obj.optString("class")
-                    else
-                        when (raw) {
-                            is JSONObject -> "Dictionary"
-                            is JSONArray -> "Array"
-                            else -> "Value"
-                        }
-            Fold(
-                title,
-                if (raw is JSONObject || raw is JSONArray) "" else raw.toString().take(60),
-            ) {
-                if (raw is JSONObject || raw is JSONArray) ReportFields(raw)
-                else Text(raw.toString())
-            }
+    ContinuousChunkList(
+        sourceKey = source,
+        chunkSize = 16,
+        modifier = Modifier.fillMaxWidth().heightIn(max = 440.dp),
+        emptyText = "No archive objects.",
+        load = { page ->
+            val start = page * 16
+            val result = if (page == 0) initial else inspectArchive(source, start)
+            val list = result.getJSONArray("objects")
+            ScrollChunk(
+                List(list.length()) { list.getJSONObject(it) },
+                more = start + list.length() < result.optInt("count", count),
+            )
+        },
+    ) { obj ->
+        val raw = obj.opt("value")
+        val title =
+            "#" + obj.optInt("index") + "  " +
+                if (!obj.isNull("class")) obj.optString("class") else
+                    when (raw) {
+                        is JSONObject -> "Dictionary"
+                        is JSONArray -> "Array"
+                        else -> "Value"
+                    }
+        Fold(
+            title,
+            if (raw is JSONObject || raw is JSONArray) "" else raw.toString().take(60),
+        ) {
+            if (raw is JSONObject || raw is JSONArray) ReportFields(raw)
+            else Text(raw.toString())
         }
+    }
     Text(
         "Preview shows up to 64 fields per object. Long strings are shortened.",
         color = Muted,

@@ -3,6 +3,7 @@ package dev.idev
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.ui.Alignment
@@ -87,4 +88,32 @@ class ContinuousScrollWorkflowTest {
         ui.onNodeWithTag("continuous.retry").assertDoesNotExist()
         ui.runOnIdle { assertEquals(listOf(0), pages) }
     }
+    @Test
+    fun restoresPositionBeyondTheFirstChunkWithoutLoadingEarlierChunks() {
+        val state = LazyListState(firstVisibleItemIndex = 51)
+        val pages = mutableListOf<Int>()
+        ui.setContent {
+            MaterialTheme {
+                ContinuousChunkList(
+                    sourceKey = "retained",
+                    chunkSize = 24,
+                    modifier = Modifier.fillMaxWidth().height(192.dp),
+                    state = state,
+                    load = { page ->
+                        pages.add(page)
+                        ScrollChunk((0..23).map { page * 24 + it }, more = page < 3)
+                    },
+                ) { item ->
+                    Box(Modifier.fillMaxWidth().height(48.dp)) { Text("Row $item") }
+                }
+            }
+        }
+
+        ui.onNodeWithText("Row 51").assertIsDisplayed()
+        ui.runOnIdle {
+            assertEquals(51, state.firstVisibleItemIndex)
+            assertEquals(listOf(2), pages)
+        }
+    }
+
 }
