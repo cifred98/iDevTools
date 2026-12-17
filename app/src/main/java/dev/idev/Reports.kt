@@ -2,6 +2,8 @@ package dev.idev
 
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
@@ -94,47 +96,93 @@ fun SplitBar(
     }
 }
 
+private data class ReportRow(val path: List<String>, val value: Any, val depth: Int)
+
+private fun reportEntries(value: Any): List<Pair<String, Any>> {
+    val entries = when (value) {
+        is JSONObject -> value.keys().asSequence().sorted().map { it to value.opt(it) }.toList()
+        is JSONArray -> (0 until value.length()).map { "Item ${it + 1}" to value.opt(it) }
+        else -> emptyList()
+    }
+    return entries.mapNotNull { (key, entry) ->
+        if (entry == null || entry == JSONObject.NULL) null else key to entry
+    }
+}
+
+private fun reportPathKey(path: List<String>): String =
+    path.joinToString(separator = "") { "${it.length}:$it" }
+
 @Composable
 fun ReportFields(value: Any, depth: Int = 0) {
-    val entries =
-        remember(value) {
-            when (value) {
-                is JSONObject ->
-                    value.keys().asSequence().sorted().map { it to value.opt(it) }.toList()
-                is JSONArray -> (0 until value.length()).map { "Item ${it+1}" to value.opt(it) }
-                else -> emptyList()
-            }.filter { it.second != null && it.second != JSONObject.NULL }
-        }
-    var limit by remember { mutableIntStateOf(16) }
-    entries.take(limit).forEach { (key, v) ->
-        key(key) {
-            val name = key.friendly()
-            when (v) {
-                is JSONObject,
-                is JSONArray -> {
-                    val n = if (v is JSONObject) v.length() else (v as JSONArray).length()
-                    if (depth >= 6 || n == 0) Detail(name, "$n entries")
-                    else Fold(name, "$n entries") { ReportFields(v, depth + 1) }
+    var expanded by remember(value, depth) { mutableStateOf(setOf<List<String>>()) }
+    val rows = remember(value, depth, expanded) {
+        buildList {
+            fun addEntries(parent: Any, path: List<String>, level: Int) {
+                reportEntries(parent).forEach { (key, child) ->
+                    val childPath = path + key
+                    add(ReportRow(childPath, child, level))
+                    if (level < 6 && childPath in expanded && (child is JSONObject || child is JSONArray))
+                        addEntries(child, childPath, level + 1)
                 }
-                is Boolean -> Detail(name, if (v) "Yes" else "No")
-                is Number ->
-                    Detail(
-                        name,
-                        when {
-                            key.contains("Bytes") || key.endsWith("DiskUsage") -> bytes(v.toLong())
-                            v is Double -> "%.2f".format(v)
-                            else -> "%,d".format(v.toLong())
-                        },
-                    )
-                else ->
-                    if (v.toString().length > 72)
-                        Fold(name, "View value") { SelectionContainer { Text(v.toString()) } }
-                    else Detail(name, v)
+            }
+            addEntries(value, emptyList(), depth)
+        }
+    }
+    if (rows.isEmpty()) return
+    // ReportFields is also used inside vertically scrolling pages. A bounded viewport
+    // gives the one lazy list finite constraints even when its parent has none.
+    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 480.dp)) {
+        items(rows, key = { reportPathKey(it.path) }) { row ->
+            val key = row.path.last()
+            val name = key.friendly()
+            val v = row.value
+            val open = row.path in expanded
+            val toggle = {
+                expanded = if (open) expanded - setOf(row.path) else expanded + setOf(row.path)
+            }
+            Column(Modifier.padding(start = (row.path.size - 1).coerceAtMost(4).times(12).dp)) {
+                when (v) {
+                    is JSONObject, is JSONArray -> {
+                        val n = if (v is JSONObject) v.length() else (v as JSONArray).length()
+                        if (row.depth >= 6 || n == 0) Detail(name, "$n entries")
+                        else ReportToggle(name, "$n entries", open, toggle)
+                    }
+                    is Boolean -> Detail(name, if (v) "Yes" else "No")
+                    is Number ->
+                        Detail(
+                            name,
+                            when {
+                                key.contains("Bytes") || key.endsWith("DiskUsage") -> bytes(v.toLong())
+                                v is Double -> "%.2f".format(v)
+                                else -> "%,d".format(v.toLong())
+                            },
+                        )
+                    else ->
+                        if (v.toString().length > 72) {
+                            ReportToggle(name, "View value", open, toggle)
+                            if (open) SelectionContainer { Text(v.toString()) }
+                        } else Detail(name, v)
+                }
             }
         }
     }
-    if (limit < entries.size)
-        TextButton({ limit += 24 }) { Text("Show more · ${entries.size-limit} left") }
+}
+
+@Composable
+private fun ReportToggle(name: String, detail: String, open: Boolean, toggle: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth()
+            .clickable(onClickLabel = if (open) "Collapse" else "Expand", onClick = toggle)
+            .heightIn(min = 48.dp)
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(name, fontWeight = FontWeight.SemiBold)
+            Text(detail, color = Muted, style = MaterialTheme.typography.bodySmall)
+        }
+        Icon(if (open) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null, tint = Mint)
+    }
 }
 
 @Composable
