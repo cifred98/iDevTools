@@ -604,11 +604,9 @@ fun ColumnScope.LocationPanel(
                         }
                         FlowRow {
                             TextButton({ path = path.reversed() }) { Text("Reverse") }
-                            TextButton({
+                            ClearRouteDraftButton(path) {
                                 path = emptyList()
                                 pane = ""
-                            }) {
-                                Text("Clear route")
                             }
                         }
                     }
@@ -742,6 +740,25 @@ class RouteDraft {
     val matched = mutableStateOf<SavedTrip?>(null)
     val path = mutableStateOf<List<Geo>>(emptyList())
     val speed = mutableIntStateOf(5)
+}
+
+/** Clear a draft only after confirmation, without affecting the active iPhone connection. */
+@Composable
+internal fun ClearRouteDraftButton(stops: List<Geo>, clear: () -> Unit) {
+    var confirming by remember(stops) { mutableStateOf(false) }
+    TextButton(onClick = { confirming = true }, enabled = stops.isNotEmpty()) { Text("Clear route") }
+    if (confirming) {
+        Confirm(
+            "Clear route?",
+            if (stops.size == 1) "Remove this stop from the route draft?"
+            else "Remove all ${stops.size} stops from the route draft?",
+            "Clear stops",
+            { confirming = false },
+        ) {
+            confirming = false
+            clear()
+        }
+    }
 }
 
 /** Keeps the mode choice accessible without relying on the selected color. */
