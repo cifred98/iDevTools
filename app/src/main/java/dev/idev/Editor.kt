@@ -8,6 +8,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.CreateDocument
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
@@ -77,6 +78,9 @@ private constructor(
 
     data class Record(val id: Long, val fields: List<Cell>)
 
+    fun columns(table: String): List<String> =
+        db.rawQuery("SELECT * FROM ${quoteName(table)} LIMIT 0", null).use { it.columnNames.toList() }
+
     fun rows(
         table: String,
         page: Int,
@@ -84,8 +88,7 @@ private constructor(
         sort: String? = null,
         descending: Boolean = false,
     ): List<Record> {
-        val columns =
-            db.rawQuery("SELECT * FROM ${quoteName(table)} LIMIT 0", null).use { it.columnNames }
+        val columns = columns(table)
         require(sort == null || sort in columns)
         val filter =
             if (query.isEmpty()) ""
@@ -197,8 +200,7 @@ private fun SqlPanel(db: DbCopy, changed: () -> Unit) {
     var query by remember(table) { mutableStateOf("") }
     var sort by remember(table) { mutableStateOf<String?>(null) }
     var descending by remember(table) { mutableStateOf(false) }
-    var index by remember(table, query, sort, descending) { mutableIntStateOf(0) }
-    var edit by remember(table, index) { mutableStateOf<Pair<Long, DbCopy.Cell>?>(null) }
+    var edit by remember(table, query, sort, descending) { mutableStateOf<Pair<Long, DbCopy.Cell>?>(null) }
     val tables = remember(db) { runCatching { db.tables() }.getOrDefault(emptyList()) }
     var search by remember { mutableStateOf("") }
     val coreData = "Z_METADATA" in tables || "Z_PRIMARYKEY" in tables
@@ -236,28 +238,30 @@ private fun SqlPanel(db: DbCopy, changed: () -> Unit) {
             label = { Text("Find table · ${tables.size}") },
             singleLine = true,
         )
-        val matches =
+        val matches = remember(tables, search) {
             tables.filter { it.contains(search, true) }.sortedBy { coreData && it.startsWith("Z_") }
-        var limit by remember(search) { mutableIntStateOf(40) }
-        matches.take(limit).forEach { name ->
-            Row(
-                Modifier.fillMaxWidth().clickable { table = name }.padding(vertical = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Icon(Icons.Rounded.TableChart, null, tint = Mint)
-                Column(Modifier.weight(1f)) {
-                    Text(name)
-                    if (coreData)
-                        Text(
-                            if (name.startsWith("Z_")) "Core Data metadata" else "Entity table",
-                            color = Muted,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
+        }
+        if (matches.isEmpty()) Text("No matching tables", color = Muted)
+        else androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
+            items(matches, key = { it }) { name ->
+                Row(
+                    Modifier.fillMaxWidth().clickable { table = name }.padding(vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Icon(Icons.Rounded.TableChart, null, tint = Mint)
+                    Column(Modifier.weight(1f)) {
+                        Text(name)
+                        if (coreData)
+                            Text(
+                                if (name.startsWith("Z_")) "Core Data metadata" else "Entity table",
+                                color = Muted,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                    }
+                    Icon(Icons.Rounded.ChevronRight, null, tint = Muted)
                 }
-                Icon(Icons.Rounded.ChevronRight, null, tint = Muted)
             }
         }
-        if (matches.size > limit) TextButton({ limit += 40 }) { Text("Show more") }
         return
     }
     BackHandler { table = "" }
@@ -273,36 +277,23 @@ private fun SqlPanel(db: DbCopy, changed: () -> Unit) {
     Fold("Columns", "${schema.size} fields") {
         schema.forEach { (column, type) -> Detail(column, type) }
     }
-    val rows by
-        produceState<List<DbCopy.Record>?>(null, table, index, version, query, sort, descending) {
-            value = null
-            if (query.isNotEmpty()) delay(250)
-            value =
-                withContext(Dispatchers.IO) {
-                    runCatching { db.rows(table, index, query, sort, descending) }
-                        .getOrDefault(emptyList())
-                }
-        }
-    val data = rows ?: return
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        TextButton({ index-- }, enabled = index > 0) { Text("Previous") }
-        Text("Page ${index+1}", Modifier.weight(1f), color = Muted)
-        TextButton({ index++ }, enabled = data.size > 10) { Text("Next") }
-    }
-    if (data.isEmpty()) {
-        Text("No matching rows or unsupported row ID.", color = Muted)
-        return
-    }
+    val columns = remember(table, db) { runCatching { db.columns(table) }.getOrDefault(emptyList()) }
     val horizontal = rememberScrollState()
+    val batchSize = 10
+    val selectedTable = table
+    val searchQuery = query
+    val sortColumn = sort
+    val sortDescending = descending
+    val sourceKey = listOf(db, selectedTable, version, searchQuery, sortColumn, sortDescending)
     Column(Modifier.horizontalScroll(horizontal).background(Panel, RoundedCornerShape(14.dp))) {
         Row(Modifier.background(Mint.copy(alpha = .12f))) {
             Text("ID", Modifier.width(72.dp).padding(10.dp), color = Mint)
-            for (c in data.first().fields) Text(
-                c.name + if (sort == c.name) if (descending) " ↓" else " ↑" else "",
+            for (name in columns) Text(
+                name + if (sort == name) if (descending) " ↓" else " ↑" else "",
                 Modifier.width(155.dp)
                     .clickable {
-                        descending = sort == c.name && !descending
-                        sort = c.name
+                        descending = sort == name && !descending
+                        sort = name
                     }
                     .padding(10.dp),
                 fontWeight = FontWeight.Bold,
@@ -310,13 +301,25 @@ private fun SqlPanel(db: DbCopy, changed: () -> Unit) {
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        data.take(10).forEachIndexed { i, r ->
-            Row(Modifier.background(if (i % 2 == 0) Ink.copy(alpha = .4f) else Panel)) {
-                Text(r.id.toString(), Modifier.width(72.dp).padding(10.dp), color = Muted)
-                for (c in r.fields) Text(
+        ContinuousChunkList(
+            sourceKey = sourceKey,
+            chunkSize = batchSize,
+            modifier = Modifier.width((72 + columns.size * 155).dp).heightIn(max = 420.dp),
+            emptyText = "No matching rows",
+            load = { page ->
+                if (page == 0 && searchQuery.isNotEmpty()) delay(250)
+                val data = withContext(Dispatchers.IO) {
+                    db.rows(selectedTable, page, searchQuery, sortColumn, sortDescending)
+                }
+                ScrollChunk(data.take(batchSize), data.size > batchSize)
+            },
+        ) { record ->
+            Row(Modifier.background(if (record.id % 2 == 0L) Ink.copy(alpha = .4f) else Panel)) {
+                Text(record.id.toString(), Modifier.width(72.dp).padding(10.dp), color = Muted)
+                for (c in record.fields) Text(
                     c.value,
                     Modifier.width(155.dp)
-                        .clickable(enabled = c.kind in 1..4) { edit = r.id to c }
+                        .clickable(enabled = c.kind in 1..4) { edit = record.id to c }
                         .padding(10.dp),
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
