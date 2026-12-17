@@ -85,36 +85,52 @@ fun indentJson(text: String): String = buildString {
 private val tokens =
     Regex("""<[^>]*>|"(?:[^"\\]++|\\.)*+"\s*:?|\b(?:true|false|null)\b|-?\b\d+(?:\.\d+)?""")
 
-private class Highlight(val code: Boolean, val query: String) : VisualTransformation {
-    override fun filter(text: AnnotatedString): TransformedText {
-        val value = text.text
-        val styled = buildAnnotatedString {
+/** Cache one page of syntax styling; moving the caret or typing a query does not retokenize it. */
+internal class DocumentSyntax(private val code: Boolean) {
+    private var input: AnnotatedString? = null
+    private var styled: AnnotatedString? = null
+
+    fun style(text: AnnotatedString): AnnotatedString {
+        if (!code) return text
+        if (input == text) return checkNotNull(styled)
+        val result = buildAnnotatedString {
             append(text)
-            if (code)
-                for (match in tokens.findAll(value)) {
-                    val token = match.value
-                    val color =
-                        when {
-                            token.startsWith("<") -> Color(0xff9ec8ff)
-                            token.endsWith(":") -> Mint
-                            token.startsWith('"') -> Color(0xfff0ce99)
-                            else -> Color(0xffdbadff)
-                        }
-                    addStyle(SpanStyle(color = color), match.range.first, match.range.last + 1)
+            for (match in tokens.findAll(text.text)) {
+                val token = match.value
+                val color = when {
+                    token.startsWith("<") -> Color(0xff9ec8ff)
+                    token.endsWith(":") -> Mint
+                    token.startsWith('"') -> Color(0xfff0ce99)
+                    else -> Color(0xffdbadff)
                 }
-            if (query.isNotEmpty()) {
-                var i = value.indexOf(query)
-                while (i >= 0) {
-                    addStyle(
-                        SpanStyle(background = Color(0xff795619), color = Color.White),
-                        i,
-                        i + query.length,
-                    )
-                    i = value.indexOf(query, i + query.length)
-                }
+                addStyle(SpanStyle(color = color), match.range.first, match.range.last + 1)
             }
         }
-        return TransformedText(styled, OffsetMapping.Identity)
+        input = text
+        styled = result
+        return result
+    }
+}
+
+internal class Highlight(
+    private val syntax: DocumentSyntax,
+    private val search: DocumentSearch?,
+) : VisualTransformation {
+    override fun filter(text: AnnotatedString): TransformedText {
+        val styled = syntax.style(text)
+        val rendered = if (search == null || search.query.isEmpty()) styled else {
+            // Normally this is the same index used for navigation and replacement.
+            val matches = if (search.text == text.text) search else DocumentSearch(text.text, search.query)
+            if (matches.matches.isEmpty()) styled else buildAnnotatedString {
+                append(styled)
+                for (offset in matches.matches)
+                    addStyle(
+                        SpanStyle(background = Color(0xff795619), color = Color.White),
+                        offset, offset + matches.query.length,
+                    )
+            }
+        }
+        return TransformedText(rendered, OffsetMapping.Identity)
     }
 }
 
@@ -155,6 +171,7 @@ fun SourceEditor(
         issue = ""
     }
     val search = remember(value, find) { DocumentSearch(value, find) }
+    val syntax = remember(code) { DocumentSyntax(code) }
     val count = search.matches.size
     val selected = field.selection
     val match = if (selected.length == find.length)
@@ -352,7 +369,6 @@ fun SourceEditor(
             }
         }
         if (issue.isNotBlank()) Text(issue, color = MaterialTheme.colorScheme.error)
-        val query = if (searching) find else ""
         OutlinedTextField(
             field,
             { apply(it) },
@@ -383,7 +399,9 @@ fun SourceEditor(
                     fontSize = font.sp,
                     lineHeight = (font + 7).sp,
                 ),
-            visualTransformation = remember(code, query) { Highlight(code, query) },
+            visualTransformation = remember(syntax, search, searching) {
+                Highlight(syntax, search.takeIf { searching })
+            },
             minLines = if (full) 1 else 7,
             maxLines = if (full) Int.MAX_VALUE else 18,
             colors =
