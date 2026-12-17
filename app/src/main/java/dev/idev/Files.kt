@@ -54,15 +54,30 @@ private fun DeviceFiles(t: Tools, s: State) {
     var destination by rememberSaveable { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     val upload = rememberLauncherForActivityResult(OpenDocument()) { uri ->
-        if (uri != null && destination == dir && !isFile) {
-            scope.launch {
-                suggested = withContext(Dispatchers.IO) {
+        val requestedDir = destination
+        destination = ""
+        if (uri != null) {
+            fun matchesDestination(state: State): Boolean {
+                val listing = state.reports["browse"] as? JSONObject ?: return false
+                return state.uid == s.uid && !state.busy &&
+                    listing.optString("path", "/") == requestedDir &&
+                    listing.optJSONArray("entries") != null
+            }
+            if (!matchesDestination(t.state.value)) {
+                t.message("Unable to upload: the destination folder changed. Select the file again.")
+            } else scope.launch {
+                val displayName = withContext(Dispatchers.IO) {
                     runCatching {
                         t.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
                             ?.use { if (it.moveToFirst()) it.getString(0) else null }
                     }.getOrNull() ?: "upload.bin"
                 }
-                picked = uri
+                if (matchesDestination(t.state.value)) {
+                    suggested = displayName
+                    picked = uri
+                } else {
+                    t.message("Unable to upload: the destination folder changed. Select the file again.")
+                }
             }
         }
     }
