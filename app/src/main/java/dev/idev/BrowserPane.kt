@@ -19,6 +19,10 @@ import androidx.compose.ui.*
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.json.JSONObject
@@ -224,13 +228,13 @@ fun BrowserPane(
         query, { queries[dir] = it }, Modifier.fillMaxWidth().testTag("browser.search"),
         singleLine = true,
         leadingIcon = { Icon(Icons.Rounded.Search, null) },
-        placeholder = { Text("Search this folder") },
+        label = { Text("Search this folder") },
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search, autoCorrectEnabled = false),
         keyboardActions = KeyboardActions(onSearch = { searchFocus.clearFocus() }),
         shape = RoundedCornerShape(18.dp),
         trailingIcon = {
             if (query.isNotEmpty())
-                IconButton({ queries.remove(dir) }) { Icon(Icons.Rounded.Close, "Clear search") }
+                IconButton({ queries.remove(dir) }) { Icon(Icons.Rounded.Close, "Clear search text") }
         },
     )
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -266,9 +270,40 @@ fun BrowserPane(
         }
     }
     if (entries.isEmpty()) {
-        val filtered = query.isNotEmpty() || mediaOnly
-        Text(if (filtered) "No matching items" else "Empty folder", color = Muted)
-        if (filtered) TextButton({ clear() }) { Text("Clear filters") }
+        val hasFiles = listing.matching("", false).isNotEmpty()
+        val title = when {
+            busy -> "Updating folder…"
+            !hasFiles -> "This folder is empty"
+            query.isNotEmpty() -> "No matching items"
+            else -> "No media in this folder"
+        }
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(title, Modifier.semantics { heading(); liveRegion = LiveRegionMode.Polite },
+                style = MaterialTheme.typography.titleMedium)
+            if (!busy) {
+                val hint = when {
+                    !hasFiles -> "Create a file here, or tap + to upload one."
+                    query.isNotEmpty() && mediaOnly -> "Try another name, or clear the search and media filter."
+                    query.isNotEmpty() -> "Try another name, or clear the search to see every item."
+                    else -> "Turn off the media filter to see every item."
+                }
+                Text(hint, color = Muted)
+                if (hasFiles) {
+                    OutlinedButton({ clear() }, enabled = ready) {
+                        Text(if (mediaOnly) "Clear filters" else "Clear search")
+                    }
+                } else if (moving.isEmpty()) {
+                    FilledTonalButton(
+                        { selected = ""; operation = "create" },
+                        enabled = ready,
+                    ) { Text("Create a file") }
+                }
+            }
+        }
+        return
     }
     LazyVerticalGrid(
         if (grid) GridCells.Adaptive(124.dp) else GridCells.Fixed(1),

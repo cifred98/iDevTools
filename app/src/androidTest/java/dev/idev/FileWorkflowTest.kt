@@ -117,6 +117,40 @@ class FileWorkflowTest {
     }
 
     @Test
+    fun emptyFolderOffersCreateAndFiltersOfferReset() {
+        val files = mutableStateListOf<String>()
+        ui.setContent {
+            MaterialTheme {
+                Column(Modifier.fillMaxSize()) {
+                    BrowserPane(
+                        JSONObject().put("path", "/").put("entries", JSONArray(files.toList())),
+                        false, true,
+                        open = { error("Unexpected open") },
+                        upload = { error("Unexpected upload") },
+                        action = { op, dir, src, leaf ->
+                            check(op == "create" && checkedFileAction(op, dir, src, leaf) == "/note.txt")
+                            files.add(leaf)
+                        },
+                    )
+                }
+            }
+        }
+        ui.onNodeWithText("This folder is empty").assertIsDisplayed()
+        tap("Create a file")
+        tag("browser.name").performTextReplacement("note.txt")
+        tag("browser.confirm").performClick()
+        tag("browser.item.note.txt").assertIsDisplayed()
+        tag("browser.search").performTextReplacement("absent")
+        ui.onNodeWithText("No matching items").assertIsDisplayed()
+        tap("Clear search")
+        tag("browser.item.note.txt").assertIsDisplayed()
+        ui.onNodeWithContentDescription("Media only").performClick()
+        ui.onNodeWithText("No media in this folder").assertIsDisplayed()
+        tap("Clear filters")
+        tag("browser.item.note.txt").assertIsDisplayed()
+    }
+
+    @Test
     fun moveAcrossFolders() {
         var moved by mutableStateOf(false)
         ui.setContent {
