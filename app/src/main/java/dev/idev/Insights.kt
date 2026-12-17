@@ -2,15 +2,20 @@ package dev.idev
 
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.*
 import org.json.*
@@ -410,9 +415,9 @@ fun Performance(d: JSONObject) {
 
 @Composable
 fun Directory(items: JSONArray, kind: String, open: (String, String) -> Unit) {
-    var query by remember(kind) { mutableStateOf("") }
-    var filter by remember(kind) { mutableStateOf(false) }
-    var largest by remember(kind) { mutableStateOf(false) }
+    var query by rememberSaveable(kind) { mutableStateOf("") }
+    var filter by rememberSaveable(kind) { mutableStateOf(false) }
+    var largest by rememberSaveable(kind) { mutableStateOf(false) }
     var selected by remember(kind) { mutableStateOf<JSONObject?>(null) }
     if (kind == "apps" || kind == "processes") {
         val count =
@@ -488,12 +493,14 @@ fun Directory(items: JSONArray, kind: String, open: (String, String) -> Unit) {
             dismissButton = { TextButton({ selected = null }) { Text("Close") } },
         )
     }
-    var currentPage by remember(kind, query, filter, largest) { mutableIntStateOf(0) }
-    val page = currentPage.coerceIn(0, (rows.size - 1).coerceAtLeast(0) / 12)
     PanelSearch(query, "Search $kind") { query = it }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(
-            if (rows.isEmpty()) "No matches" else "${rows.size} results",
+            when {
+                items.length() == 0 -> "No $kind available"
+                rows.isEmpty() -> "No matches"
+                else -> "${rows.size} results"
+            },
             Modifier.weight(1f),
             color = Muted,
         )
@@ -516,106 +523,121 @@ fun Directory(items: JSONArray, kind: String, open: (String, String) -> Unit) {
         TextButton({ largest = !largest }) {
             Text(if (largest) "Sort by name" else "Largest reported sizes first")
         }
-    if (rows.size > 12)
-        Row {
-            TextButton({ currentPage = page - 1 }, enabled = page > 0) { Text("Previous") }
-            TextButton({ currentPage = page + 1 }, enabled = (page + 1) * 12 < rows.size) {
-                Text("Next")
-            }
-            Text("${page+1} / ${(rows.size+11)/12}", Modifier.align(Alignment.CenterVertically))
+    val listState = key(kind, query, filter, largest) { rememberLazyListState() }
+    // A cached snapshot may refresh while this screen is visible. Anchor on the
+    // item identity, not its index, and disambiguate duplicate rows.
+    val rowKeys = remember(rows, kind) {
+        val occurrences = mutableMapOf<String, Int>()
+        rows.map { value ->
+            val obj = value as? JSONObject
+            val id = when (kind) {
+                "apps" -> obj?.optString("id")
+                "processes" -> obj?.optString("pid")
+                else -> obj?.optString("name")
+            }.orEmpty().ifBlank { value.toString() }
+            val occurrence = occurrences.getOrDefault(id, 0)
+            occurrences[id] = occurrence + 1
+            "$occurrence:$id"
         }
-    rows.drop(page * 12).take(12).forEach { v ->
-        val obj = v as? JSONObject
-        val title = obj?.optString("name")?.ifBlank { obj.optString("id") } ?: v.toString()
-        val label =
-            when (kind) {
-                "services" ->
-                    title
-                        .removeSuffix(".shim.remote")
-                        .removeSuffix(".remote")
-                        .substringAfterLast(".")
-                        .friendly()
-                "crashes" ->
-                    title
-                        .substringBeforeLast(".")
-                        .replace(Regex("-[0-9]{4}-[0-9]{2}-[0-9]{2}.*"), "")
-                else -> title
-            }
-        val id =
-            when (kind) {
-                "apps" -> obj!!.getString("id")
-                "processes" -> obj!!.getString("pid")
-                else -> title
-            }
-        val canOpen = kind != "services" && (kind != "processes" || obj!!.optBoolean("app"))
-        val sub =
-            when (kind) {
-                "services",
-                "crashes" -> if (label != title) title else ""
-                "apps" ->
-                    listOf(
-                            obj!!.optString("version"),
-                            if (obj.appBytes() > 0) bytes(obj.appBytes()) else "",
-                            id,
-                        )
-                        .filter { it.isNotBlank() }
-                        .joinToString(" · ")
-                "processes" ->
-                    "PID $id" + if (obj?.optBoolean("app") == true) " · App" else " · System"
-                else -> ""
-            }
-        HorizontalDivider(color = Muted.copy(alpha = .15f))
-        Row(
-            Modifier.fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
-                .clickable(enabled = canOpen) {
-                    if (kind == "apps") selected = obj else open(id, title)
-                }
-                .padding(vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            when (kind) {
-                "apps" ->
-                    Box(
-                        Modifier.size(40.dp)
-                            .background(lilac.copy(alpha = .16f), RoundedCornerShape(12.dp)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(title.take(1).uppercase(), color = lilac, fontWeight = FontWeight.Bold)
-                    }
-                "processes" -> BadgeIcon(Icons.Rounded.Memory, blue)
-                "services" ->
-                    BadgeIcon(
-                        when {
-                            title.contains("display", true) -> Icons.Rounded.ScreenShare
-                            title.contains("location", true) -> Icons.Rounded.Place
-                            title.contains("file", true) -> Icons.Rounded.Folder
-                            else -> Icons.Rounded.Settings
-                        },
-                        blue,
-                    )
-                "crashes" -> BadgeIcon(Icons.Rounded.BugReport, peach)
-                else ->
-                    BadgeIcon(
-                        when {
-                            media(title) -> Icons.Rounded.PermMedia
-                            title.contains('.') -> Icons.Rounded.Description
-                            else -> Icons.Rounded.Folder
-                        },
-                        blue,
-                    )
-            }
-            Column(Modifier.weight(1f)) {
-                Text(label, fontWeight = FontWeight.SemiBold)
-                if (sub.isNotEmpty()) Text(sub, color = Muted, fontSize = 12.sp, lineHeight = 16.sp)
-            }
-            if (canOpen)
+    }
+    if (rows.isEmpty()) return
+    // Directory lives inside a vertically scrolling tool panel, so bound the
+    // nested viewport while letting short lists take only the height they need.
+    val maxHeight = (LocalConfiguration.current.screenHeightDp / 2).coerceIn(144, 480).dp
+    LazyColumn(Modifier.fillMaxWidth().heightIn(max = maxHeight), state = listState) {
+        itemsIndexed(rows, key = { index, _ -> rowKeys[index] }) { _, v ->
+            val obj = v as? JSONObject
+            val title = obj?.optString("name")?.ifBlank { obj.optString("id") } ?: v.toString()
+            val label =
                 when (kind) {
-                    "apps" -> Icon(Icons.Rounded.Info, "App details", tint = Mint)
-                    "processes" -> Icon(Icons.Rounded.Close, "Close", tint = peach)
-                    else -> Icon(Icons.Rounded.ChevronRight, "Open", tint = Muted)
+                    "services" ->
+                        title
+                            .removeSuffix(".shim.remote")
+                            .removeSuffix(".remote")
+                            .substringAfterLast(".")
+                            .friendly()
+                    "crashes" ->
+                        title
+                            .substringBeforeLast(".")
+                            .replace(Regex("-[0-9]{4}-[0-9]{2}-[0-9]{2}.*"), "")
+                    else -> title
                 }
+            val id =
+                when (kind) {
+                    "apps" -> obj!!.getString("id")
+                    "processes" -> obj!!.getString("pid")
+                    else -> title
+                }
+            val canOpen = kind != "services" && (kind != "processes" || obj!!.optBoolean("app"))
+            val sub =
+                when (kind) {
+                    "services",
+                    "crashes" -> if (label != title) title else ""
+                    "apps" ->
+                        listOf(
+                                obj!!.optString("version"),
+                                if (obj.appBytes() > 0) bytes(obj.appBytes()) else "",
+                                id,
+                            )
+                            .filter { it.isNotBlank() }
+                            .joinToString(" · ")
+                    "processes" ->
+                        "PID $id" + if (obj?.optBoolean("app") == true) " · App" else " · System"
+                    else -> ""
+                }
+            HorizontalDivider(color = Muted.copy(alpha = .15f))
+            Row(
+                Modifier.fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(enabled = canOpen) {
+                        if (kind == "apps") selected = obj else open(id, title)
+                    }
+                    .padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                when (kind) {
+                    "apps" ->
+                        Box(
+                            Modifier.size(40.dp)
+                                .background(lilac.copy(alpha = .16f), RoundedCornerShape(12.dp)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(title.take(1).uppercase(), color = lilac, fontWeight = FontWeight.Bold)
+                        }
+                    "processes" -> BadgeIcon(Icons.Rounded.Memory, blue)
+                    "services" ->
+                        BadgeIcon(
+                            when {
+                                title.contains("display", true) -> Icons.Rounded.ScreenShare
+                                title.contains("location", true) -> Icons.Rounded.Place
+                                title.contains("file", true) -> Icons.Rounded.Folder
+                                else -> Icons.Rounded.Settings
+                            },
+                            blue,
+                        )
+                    "crashes" -> BadgeIcon(Icons.Rounded.BugReport, peach)
+                    else ->
+                        BadgeIcon(
+                            when {
+                                media(title) -> Icons.Rounded.PermMedia
+                                title.contains('.') -> Icons.Rounded.Description
+                                else -> Icons.Rounded.Folder
+                            },
+                            blue,
+                        )
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(label, fontWeight = FontWeight.SemiBold)
+                    if (sub.isNotEmpty()) Text(sub, color = Muted, fontSize = 12.sp, lineHeight = 16.sp)
+                }
+                if (canOpen)
+                    when (kind) {
+                        "apps" -> Icon(Icons.Rounded.Info, "App details", tint = Mint)
+                        "processes" -> Icon(Icons.Rounded.Close, "Close", tint = peach)
+                        else -> Icon(Icons.Rounded.ChevronRight, "Open", tint = Muted)
+                    }
+            }
         }
     }
 }
