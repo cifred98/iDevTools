@@ -57,8 +57,11 @@ internal fun <T> ContinuousChunkList(
 
     LaunchedEffect(sourceKey, chunkSize, scroll) {
         snapshotFlow {
-            val first = scroll.firstVisibleItemIndex
-            val last = scroll.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: first
+            // Read both bounds from one layout snapshot. During a jump the requested
+            // scroll index can update ahead of the visible-items layout.
+            val visible = scroll.layoutInfo.visibleItemsInfo
+            val first = visible.firstOrNull()?.index ?: scroll.firstVisibleItemIndex
+            val last = visible.lastOrNull()?.index ?: first
             val highest = end?.let { ((it - 1).coerceAtLeast(0) / chunkSize) }
                 ?: (ceiling / chunkSize).coerceAtMost(maxPage)
             val front = (first / chunkSize).coerceAtMost(highest)
