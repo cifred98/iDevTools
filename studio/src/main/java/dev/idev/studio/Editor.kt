@@ -137,18 +137,22 @@ class Editor : ComponentActivity() {
                 }
             }
             if (s.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-            if (s.status.isNotEmpty() && !focusMode)
+            val showStatus = s.status.isNotEmpty() && (!focusMode || s.error)
+            val showLog = s.log.isNotEmpty() && (!focusMode || s.error)
+            if (showStatus || showLog)
                 Row(
-                    Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        s.status,
-                        Modifier.weight(1f),
-                        fontSize = 14.sp,
-                        color = if (s.error) MaterialTheme.colorScheme.error else lime,
-                    )
-                    if (s.log.isNotEmpty()) TextButton({ diagnostics = true }) { Text("Build log") }
+                    if (showStatus)
+                        Text(
+                            s.status,
+                            Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
+                            fontSize = 14.sp,
+                            color = if (s.error) MaterialTheme.colorScheme.error else lime,
+                        )
+                    if (showLog) TextButton({ diagnostics = true }) { Text("Build log") }
                 }
             when (tab) {
                 3 -> AppStoreLinks()
