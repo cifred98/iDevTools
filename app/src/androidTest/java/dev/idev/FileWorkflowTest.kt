@@ -100,6 +100,8 @@ class FileWorkflowTest {
             }
         }
         tag("browser.search").performTextReplacement("NOTE")
+        tag("browser.search").performImeAction()
+        tag("browser.search").assertIsNotFocused()
         tag("browser.item.a").assertDoesNotExist()
         tag("browser.item.note.txt").performClick()
         tag("documentSource").performTextReplacement("one one")

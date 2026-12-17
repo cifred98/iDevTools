@@ -16,6 +16,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
@@ -141,7 +142,9 @@ fun BrowserPane(
     val ready = connected && !busy && folder?.optJSONArray("entries") != null
     val query = queries[dir].orEmpty()
     val mediaOnly = filters[dir] == true
-    val entries = remember(names, sort, query, mediaOnly) { browserEntries(names, query, sort, mediaOnly) }
+    val listing = remember(names, sort) { BrowserListing(names, sort) }
+    val entries = remember(listing, query, mediaOnly) { listing.matching(query, mediaOnly) }
+    val searchFocus = LocalFocusManager.current
     val scroll = remember(dir) { history.getOrPut(dir) { LazyGridState() } }
     LaunchedEffect(folder, ready, scroll) {
         if (ready && inspect != null) {
@@ -222,6 +225,8 @@ fun BrowserPane(
         singleLine = true,
         leadingIcon = { Icon(Icons.Rounded.Search, null) },
         placeholder = { Text("Search this folder") },
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search, autoCorrectEnabled = false),
+        keyboardActions = KeyboardActions(onSearch = { searchFocus.clearFocus() }),
         shape = RoundedCornerShape(18.dp),
         trailingIcon = {
             if (query.isNotEmpty())

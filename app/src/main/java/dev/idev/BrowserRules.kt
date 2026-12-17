@@ -20,16 +20,31 @@ fun browserNameError(name: String, names: List<String>): String? = when {
     else -> null
 }
 
-fun browserEntries(names: List<String>, query: String, sort: Int, onlyMedia: Boolean): List<String> {
-    val alpha = String.CASE_INSENSITIVE_ORDER.thenBy { it }
-    val order = when (sort) {
-        1 -> alpha.reversed()
-        2 -> compareBy<String> { it.substringAfterLast('.', "").lowercase() }.then(alpha)
-        else -> alpha
+/** Sorted and classified once per folder snapshot, not on every keystroke. */
+internal class BrowserListing(names: List<String>, sort: Int) {
+    private data class Entry(val name: String, val extension: String)
+    private val entries: List<Entry>
+    init {
+        val alpha = compareBy<Entry, String>(String.CASE_INSENSITIVE_ORDER) { it.name }
+            .thenBy { it.name }
+        val order = when (sort) {
+            1 -> alpha.reversed()
+            2 -> compareBy<Entry> { it.extension }.then(alpha)
+            else -> alpha
+        }
+        entries = names.asSequence()
+            .filter { it.isNotBlank() && it != "." && it != ".." && '/' !in it && '\u0000' !in it }
+            .distinct()
+            .map { Entry(it, it.substringAfterLast('.', "").lowercase()) }
+            .sortedWith(order)
+            .toList()
     }
-    return names.asSequence()
-        .filter { it.isNotBlank() && it != "." && it != ".." && '/' !in it && '\u0000' !in it }
-        .filter { it.contains(query, true) }
-        .filter { !onlyMedia || it.substringAfterLast('.', "").lowercase() in mediaExtensions }
-        .distinct().sortedWith(order).toList()
+
+    private val allNames = entries.map(Entry::name)
+    private val media = entries.filter { it.extension in mediaExtensions }.map(Entry::name)
+
+    fun matching(query: String, onlyMedia: Boolean): List<String> {
+        val names = if (onlyMedia) media else allNames
+        return if (query.isEmpty()) names else names.filter { it.contains(query, ignoreCase = true) }
+    }
 }
