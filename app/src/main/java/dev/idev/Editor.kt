@@ -285,6 +285,9 @@ private fun SqlPanel(db: DbCopy, changed: () -> Unit) {
     val sortColumn = sort
     val sortDescending = descending
     val sourceKey = listOf(db, selectedTable, version, searchQuery, sortColumn, sortDescending)
+    val rowsScroll = key(db, selectedTable, searchQuery, sortColumn, sortDescending) {
+        androidx.compose.foundation.lazy.rememberLazyListState()
+    }
     Column(Modifier.horizontalScroll(horizontal).background(Panel, RoundedCornerShape(14.dp))) {
         Row(Modifier.background(Mint.copy(alpha = .12f))) {
             Text("ID", Modifier.width(72.dp).padding(10.dp), color = Mint)
@@ -305,6 +308,7 @@ private fun SqlPanel(db: DbCopy, changed: () -> Unit) {
             sourceKey = sourceKey,
             chunkSize = batchSize,
             modifier = Modifier.width((72 + columns.size * 155).dp).heightIn(max = 420.dp),
+            state = rowsScroll,
             emptyText = "No matching rows",
             load = { page ->
                 if (page == 0 && searchQuery.isNotEmpty()) delay(250)
