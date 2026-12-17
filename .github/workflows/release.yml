@@ -1,9 +1,11 @@
 name: Build and release iDevTools
 on:
   push:
-    branches: ['**']
+    branches-ignore: ['experimental/ui-files']
     tags: ['v*']
   pull_request:
+    # GitHub filters PR events by base branch; the build job also guards the head.
+    branches-ignore: ['experimental/ui-files']
   workflow_dispatch:
 
 concurrency:
@@ -16,6 +18,10 @@ permissions:
 
 jobs:
   build:
+    if: >-
+      (github.ref != 'refs/heads/experimental/ui-files' || github.event_name == 'workflow_dispatch') &&
+      (github.event_name != 'pull_request' ||
+       (github.head_ref != 'experimental/ui-files' && github.base_ref != 'experimental/ui-files'))
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     outputs:
@@ -108,7 +114,7 @@ jobs:
       needs.build.outputs.channel == 'stable' ||
       (needs.build.outputs.channel == 'experimental' &&
        github.ref == 'refs/heads/experimental/ui-files' &&
-       (github.event_name == 'workflow_dispatch' || github.event_name == 'push'))
+       github.event_name == 'workflow_dispatch')
     env:
       CHANNEL: ${{ needs.build.outputs.channel }}
       VERSION: ${{ needs.build.outputs.version }}

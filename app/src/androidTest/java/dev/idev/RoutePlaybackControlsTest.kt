@@ -3,6 +3,7 @@ package dev.idev
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import org.junit.Assert.*
@@ -43,4 +44,22 @@ class RoutePlaybackControlsTest {
         ui.onNodeWithText("Pause").assertIsDisplayed()
         ui.runOnIdle { assertEquals(running, state.value) }
     }
+    @Test
+    fun routeProgressHasAnAccessiblePausedTimeAndDoesNotInventMissingEstimates() {
+        val state = mutableStateOf(State(task = "gps", uid = "fixture", elapsed = 40))
+        val total = mutableStateOf<Int?>(80)
+        ui.setContent { MaterialTheme { Column { RoutePlaybackProgress(state.value, total.value) } } }
+        val progress = ui.onNodeWithContentDescription("Simulated route progress")
+        progress.assert(SemanticsMatcher.expectValue(
+            SemanticsProperties.StateDescription, "50 percent complete. Estimated time remaining: 40 seconds.",
+        ))
+        ui.runOnIdle { state.value = state.value.pauseRouteOnDisconnect().copy(uid = null) }
+        progress.assert(SemanticsMatcher.expectValue(
+            SemanticsProperties.StateDescription, "Paused. 50 percent complete. Estimated time remaining: 40 seconds.",
+        ))
+        ui.runOnIdle { total.value = null }
+        progress.assertDoesNotExist()
+        ui.onNodeWithText("Route time unavailable").assertIsDisplayed()
+    }
+
 }

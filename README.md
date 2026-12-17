@@ -91,13 +91,15 @@ adb shell am instrument -w -e class dev.idev.BridgeTest dev.idev.test/androidx.t
 | Trigger | Result |
 | --- | --- |
 | Pull request or ordinary feature branch push | Tests and a debug APK artifact. No signing secrets. |
-| Manual dispatch on `experimental/ui-files`, or a push there with commit title beginning `[experimental] ` | Tests and a separate, numbered experimental prerelease. |
+| Manual dispatch on `experimental/ui-files` only | Tests and a separate, numbered experimental prerelease. |
 | Push to main or manual run on main | Tests and a rolling `nightly` prerelease with `iDevTools-nightly.apk`. |
 | Push a tag such as `v2.1.0` | Tests and a stable GitHub Release with `iDevTools-2.1.0.apk`, generated notes and a SHA-256 checksum. |
 
 Nightly installs alongside stable and uses separate app storage. Android version codes increase with the workflow run number. Each stable tag must point to a commit on main with a successful push build. Published stable releases are never replaced. Before signing is configured, main produces an unsigned workflow artifact and stable publication is blocked.
 
 ### Experimental UI builds
+
+Pushing to `experimental/ui-files` never starts a build. When a build is wanted, choose **Actions → Build and release iDevTools → Run workflow → experimental/ui-files**, or run `gh workflow run release.yml --ref experimental/ui-files` with repository permission. A pull request involving that branch does not run its build jobs.
 
 The experimental channel uses `com.idevice.location.experimental` and the label **iDevTools Experimental**. Install it alongside stable and nightly; each installation has separate app data and requires its own pairing. A published test run N has tag `experimental-N` and assets `iDevTools-2.0.0-experimental.N.apk` and its `.sha256`. It never uses the rolling nightly tag or becomes the latest stable release. Do not use a `v` tag for this channel.
 

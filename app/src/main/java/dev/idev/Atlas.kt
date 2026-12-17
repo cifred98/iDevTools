@@ -231,12 +231,12 @@ fun Atlas(
                     when (delta) {
                         1 -> Icons.Rounded.Add
                         -1 -> Icons.Rounded.Remove
-                        else -> Icons.Rounded.MyLocation
+                        else -> Icons.Rounded.CenterFocusWeak
                     },
                     when (delta) {
                         1 -> "Zoom in"
                         -1 -> "Zoom out"
-                        else -> "Recenter"
+                        else -> if (live != null) "Center on simulated route position" else "Center on selected point"
                     },
                     tint = if (delta == 0) Mint else Color.White,
                 )

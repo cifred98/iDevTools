@@ -15,7 +15,7 @@ if [[ "$CHANNEL" == stable ]]; then
   gh release edit "$tag" --draft=false --latest
 elif [[ "$CHANNEL" == experimental ]]; then
   [[ "$GITHUB_REF" == refs/heads/experimental/ui-files ]]
-  [[ "$GITHUB_EVENT_NAME" == workflow_dispatch || "$GITHUB_EVENT_NAME" == push ]]
+  [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]
   [[ "$GITHUB_RUN_NUMBER" =~ ^[1-9][0-9]*$ && "$VERSION" == "2.0.0-experimental.$GITHUB_RUN_NUMBER" ]]
   [[ "$APK" == "iDevTools-$VERSION.apk" && "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ ]]
   tag="experimental-$GITHUB_RUN_NUMBER"

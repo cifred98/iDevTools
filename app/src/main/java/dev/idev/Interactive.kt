@@ -290,17 +290,7 @@ fun ColumnScope.LocationPanel(
                     }
             }
             if (active) {
-                val total = plan?.lastIndex?.coerceAtLeast(1) ?: 1
-                val elapsed = s.elapsed.coerceIn(0, total)
-                LinearProgressIndicator(
-                    progress = { elapsed.toFloat() / total },
-                    modifier = Modifier.fillMaxWidth(),
-                    color = Mint,
-                )
-                Text(
-                    "${elapsed*100L/total}% · ${travelTime(total-elapsed)} remaining",
-                    color = Muted,
-                )
+                RoutePlaybackProgress(s, plan?.lastIndex)
             } else {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (routing) {
@@ -774,7 +764,7 @@ class RouteDraft {
 private fun distanceLabel(m: Double) =
     if (m < 1000) "${m.roundToInt()} m" else "%.2f km".format(m / 1000)
 
-private fun travelTime(n: Int) =
+internal fun travelTime(n: Int) =
     when {
         n >= 3600 -> "${n/3600}h ${n/60%60}m"
         n >= 60 -> "${n/60}m ${n%60}s"

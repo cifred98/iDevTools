@@ -9,8 +9,11 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
@@ -25,6 +28,59 @@ internal fun State.toggleRoutePause(authenticated: Boolean): State = when {
     !paused -> copy(paused = true)
     authenticated && canResumeRoute() -> copy(paused = false)
     else -> this
+}
+
+internal data class RouteProgress(val elapsed: Int, val total: Int) {
+    val percent: Int get() = (elapsed * 100L / total).toInt()
+    val remaining: Int get() = total - elapsed
+    val fraction: Float get() = elapsed.toFloat() / total
+
+    companion object {
+        fun from(elapsed: Int, total: Int?): RouteProgress? =
+            total?.takeIf { it > 0 }?.let { RouteProgress(elapsed.coerceIn(0, it), it) }
+    }
+}
+
+private fun spokenDuration(seconds: Int): String {
+    fun unit(count: Int, singular: String) = if (count == 1) "1 $singular" else "$count ${singular}s"
+    return when {
+        seconds >= 3600 -> listOfNotNull(
+            unit(seconds / 3600, "hour"),
+            (seconds / 60 % 60).takeIf { it > 0 }?.let { unit(it, "minute") },
+        ).joinToString(" ")
+        seconds >= 60 -> listOfNotNull(
+            unit(seconds / 60, "minute"),
+            (seconds % 60).takeIf { it > 0 }?.let { unit(it, "second") },
+        ).joinToString(" ")
+        else -> unit(seconds, "second")
+    }
+}
+
+@Composable
+internal fun RoutePlaybackProgress(s: State, total: Int?) {
+    val progress = RouteProgress.from(s.elapsed, total)
+    if (progress == null) {
+        Text("Route time unavailable", style = MaterialTheme.typography.bodySmall, color = Muted)
+        return
+    }
+
+    val description = buildString {
+        if (s.paused) append("Paused. ")
+        append("${progress.percent} percent complete. Estimated time remaining: ${spokenDuration(progress.remaining)}.")
+    }
+    LinearProgressIndicator(
+        progress = { progress.fraction },
+        modifier = Modifier.fillMaxWidth().semantics {
+            contentDescription = "Simulated route progress"
+            stateDescription = description
+        },
+        color = Mint,
+    )
+    Text(
+        "${progress.percent}% complete · ${travelTime(progress.remaining)} remaining",
+        Modifier.clearAndSetSemantics {},
+        color = Muted,
+    )
 }
 
 @Composable

@@ -28,4 +28,15 @@ class RoutePlaybackTest {
         assertSame(logging, logging.pauseRouteOnDisconnect())
         assertSame(logging, logging.toggleRoutePause(authenticated = true))
     }
+    @Test
+    fun progressIsClampedAndDoesNotEstimateAnUnknownRoute() {
+        assertNull(RouteProgress.from(7, null))
+        assertNull(RouteProgress.from(7, 0))
+        assertEquals(0, RouteProgress.from(-10, 80)?.percent)
+        assertEquals(50, RouteProgress.from(40, 80)?.percent)
+        assertEquals(40, RouteProgress.from(40, 80)?.remaining)
+        assertEquals(100, RouteProgress.from(Int.MAX_VALUE, Int.MAX_VALUE)?.percent)
+        assertEquals(0, RouteProgress.from(500, 80)?.remaining)
+    }
+
 }
