@@ -267,8 +267,8 @@ fun ColumnScope.LocationPanel(
                 ) {
                     Text(
                         when {
+                            active && s.uid == null -> "iPhone disconnected"
                             active && s.paused -> "Paused"
-                            active && s.uid == null -> "Reconnecting"
                             active -> "Simulating · $speed km/h"
                             routing -> "${path.size} stops · $speed km/h"
                             chosen -> "Selected location"
@@ -322,42 +322,30 @@ fun ColumnScope.LocationPanel(
                 }
                 if (error && needsStreet) TextButton({ retry++ }) { Text("Retry road routing") }
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (active) RoutePlaybackButtons(s, t::toggleRoutePause, t::stop)
+            else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
-                    { if (active) t.stop() else t.command("clear") },
+                    { t.command("clear") },
                     Modifier.heightIn(min = 50.dp),
-                    enabled = active || canSend,
+                    enabled = canSend,
                     contentPadding = PaddingValues(horizontal = 16.dp),
                 ) {
-                    Icon(
-                        if (active) Icons.Rounded.Stop else Icons.Rounded.RestartAlt,
-                        null,
-                        Modifier.size(19.dp),
-                    )
-                    Text(if (active) " Stop" else " Reset")
+                    Icon(Icons.Rounded.RestartAlt, null, Modifier.size(19.dp))
+                    Text(" Reset")
                 }
                 Button(
                     {
-                        when {
-                            active -> t.state.update { it.copy(paused = !it.paused) }
-                            routing -> plan?.let { t.loop("gps", it) }
-                            else -> t.command("gps", pin.toString())
-                        }
+                        if (routing) plan?.let { t.loop("gps", it) }
+                        else t.command("gps", pin.toString())
                     },
                     Modifier.weight(1f).heightIn(min = 50.dp),
                     contentPadding = PaddingValues(horizontal = 8.dp),
-                    enabled =
-                        active ||
-                            canSend && if (routing) plan != null && plan.distance > 0 else chosen,
+                    enabled = canSend && if (routing) plan != null && plan.distance > 0 else chosen,
                     colors = ButtonDefaults.buttonColors(containerColor = Mint, contentColor = Ink),
                 ) {
-                    Icon(
-                        if (active && !s.paused) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        null,
-                    )
+                    Icon(Icons.Rounded.PlayArrow, null)
                     Text(
                         when {
-                            active -> if (s.paused) "Resume" else "Pause"
                             s.uid == null -> "Connect iPhone"
                             routing -> "Start route"
                             else -> "Simulate here"

@@ -404,7 +404,7 @@ class Tools : Application(), dev.idev.studio.StudioHost {
         old?.close()
         if (old != null) scope.launch { runCatching { old.call("reset") } }
         state.update {
-            it.copy(
+            it.pauseRouteOnDisconnect().copy(
                 uid = null,
                 transport = "",
                 busy = false,
@@ -907,6 +907,12 @@ class Tools : Application(), dev.idev.studio.StudioHost {
         if (state.value.task.isNotEmpty()) return message("Stop the current task first.")
         clearResult()
         state.update { it.copy(task = "screen", status = "Starting display") }
+    }
+
+    fun toggleRoutePause() {
+        val active = link
+        if (route == null) return
+        state.update { it.toggleRoutePause(active != null && active.uid == it.uid) }
     }
 
     fun loop(cmd: String, points: List<String> = emptyList()) {
