@@ -3,6 +3,11 @@ package dev.idev
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -47,46 +52,64 @@ fun BrowserPrompt(
     operation: String, dir: String, initial: String, names: List<String>,
     enabled: Boolean, dismiss: () -> Unit, confirm: (String) -> Unit,
 ) {
-    val delete = operation == "delete"
+    if (operation == "delete") {
+        AlertDialog(
+            onDismissRequest = dismiss,
+            title = { Text("Delete permanently?") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(childPath(dir, initial))
+                    Text("This cannot be undone. Only files and empty folders can be deleted.")
+                }
+            },
+            confirmButton = {
+                TextButton({ confirm("") }, Modifier.testTag("browser.confirm"), enabled = enabled) {
+                    Text("Delete", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = { TextButton(dismiss) { Text("Cancel") } },
+        )
+        return
+    }
+
+    // Keep input in the activity window: popup dismissal must not steal keyboard focus.
+    BackHandler(onBack = dismiss)
     var name by rememberSaveable(operation, initial) { mutableStateOf(initial) }
+    val focus = remember { FocusRequester() }
     val error = remember(name, names) { browserNameError(name, names) }
+    val canSubmit = enabled && error == null
+    val showError = name.isNotEmpty() && error != null && (operation != "rename" || name != initial)
     val title = when (operation) {
         "mkdir" -> "New folder"
         "create" -> "New file"
         "rename" -> "Rename"
-        "push" -> "Upload"
-        else -> "Delete permanently?"
+        else -> "Upload"
     }
-    AlertDialog(
-        onDismissRequest = dismiss,
-        title = { Text(title) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(if (delete || operation == "rename") childPath(dir, initial) else dir)
-                if (delete) Text("This cannot be undone. Only files and empty folders can be deleted.")
-                else OutlinedTextField(
-                    name, { name = it }, Modifier.testTag("browser.name"),
-                    singleLine = true, label = { Text("Name") },
-                    isError = error != null && name.isNotEmpty() && name != initial,
-                    supportingText = {
-                        if (error != null && name.isNotEmpty() && (operation != "rename" || name != initial))
-                            Text(error)
-                        else if (operation == "create") Text("Include the extension, e.g. notes.txt")
-                    },
-                )
+    Column(
+        Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(title, style = MaterialTheme.typography.titleLarge)
+        Text(if (operation == "rename") childPath(dir, initial) else dir,
+            color = Muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        OutlinedTextField(
+            name, { name = it }, Modifier.fillMaxWidth().focusRequester(focus).testTag("browser.name"),
+            singleLine = true, label = { Text("Name") }, isError = showError,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done, autoCorrectEnabled = false),
+            keyboardActions = KeyboardActions(onDone = { if (canSubmit) confirm(name) }),
+            supportingText = {
+                if (showError) Text(error.orEmpty())
+                else if (operation == "create") Text("Include the extension, e.g. notes.txt")
+            },
+        )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            TextButton(dismiss) { Text("Cancel") }
+            Button({ confirm(name) }, Modifier.testTag("browser.confirm"), enabled = canSubmit) {
+                Text(if (operation in listOf("mkdir", "create")) "Create" else title)
             }
-        },
-        confirmButton = {
-            TextButton(
-                { confirm(if (delete) "" else name) }, Modifier.testTag("browser.confirm"),
-                enabled = enabled && (delete || error == null)
-            ) {
-                if (delete) Text("Delete", color = MaterialTheme.colorScheme.error)
-                else Text(if (operation in listOf("mkdir", "create")) "Create" else title)
-            }
-        },
-        dismissButton = { TextButton(dismiss) { Text("Cancel") } },
-    )
+        }
+    }
+    LaunchedEffect(focus) { focus.requestFocus() }
 }
 
 @Composable
@@ -154,6 +177,15 @@ fun BrowserPane(
             else -> moving = ""
         }
     }
+    if (operation.isNotEmpty()) BrowserPrompt(operation, dir, selected, names,
+        ready && (selected.isEmpty() || selected in names), { operation = "" }) { name ->
+        val source = if (selected.isEmpty()) "" else childPath(dir, selected)
+        if (source.isNotEmpty()) knownFolders.remove(source)
+        action(operation, dir, source, name)
+        operation = ""
+        clear()
+    }
+    if (operation.isNotEmpty() && operation != "delete") return
     if (connected) BrowserCrumbs(dir) { if (!busy) open(it) }
     if (folder?.optJSONArray("entries") == null) {
         Text(when {
@@ -227,14 +259,6 @@ fun BrowserPane(
                 DropdownMenuItem({ Text("Upload here") }, { menu = ""; upload() })
             }
         }
-    }
-    if (operation.isNotEmpty()) BrowserPrompt(operation, dir, selected, names,
-        ready && (selected.isEmpty() || selected in names), { operation = "" }) { name ->
-        val source = if (selected.isEmpty()) "" else childPath(dir, selected)
-        if (source.isNotEmpty()) knownFolders.remove(source)
-        action(operation, dir, source, name)
-        operation = ""
-        clear()
     }
     if (entries.isEmpty()) {
         val filtered = query.isNotEmpty() || mediaOnly

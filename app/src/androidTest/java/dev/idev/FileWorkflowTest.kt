@@ -57,7 +57,7 @@ class FileWorkflowTest {
             tag("browser.confirm").assertIsNotEnabled()
         }
         tag("browser.name").performTextReplacement("draft.txt")
-        tag("browser.confirm").performClick()
+        tag("browser.name").performImeAction()
         tag("browser.actions.draft.txt").performClick()
         tap("Rename")
         tag("browser.name").performTextReplacement("final.txt")

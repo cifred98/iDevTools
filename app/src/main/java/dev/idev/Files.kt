@@ -96,6 +96,7 @@ private fun DeviceFiles(t: Tools, s: State) {
             }
         }
     }
+    if (picked != null) return
     if (preparing) LinearProgressIndicator(Modifier.fillMaxWidth())
     BrowserPane(
         folder, s.busy || preparing, s.uid != null, ::open,
