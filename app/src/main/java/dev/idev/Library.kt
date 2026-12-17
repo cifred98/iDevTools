@@ -73,6 +73,13 @@ fun DbCopy.children(at: Folder): List<Entry> {
         }
 }
 
+private data class BackupSearchSource(
+    val index: DbCopy,
+    val folder: Folder,
+    val query: String,
+    val group: FileGroup,
+)
+
 @Composable
 fun Library(index: DbCopy, apps: JSONArray?, active: Boolean, open: (BackupFile) -> Unit) {
     var at by remember { mutableStateOf(Folder()) }
@@ -82,8 +89,10 @@ fun Library(index: DbCopy, apps: JSONArray?, active: Boolean, open: (BackupFile)
     var group by remember { mutableStateOf<FileGroup?>(null) }
     val queryKey = if (at.domain.isEmpty() && paths) Folder("", "search") else at
     val query = filters[queryKey].orEmpty()
-    var page by remember(query, group) { mutableIntStateOf(0) }
-    val resultScroll = remember(query, group, page) { LazyListState() }
+    val searchSource = remember(index, queryKey, query, group) {
+        BackupSearchSource(index, queryKey, query, group ?: FileGroup.Any)
+    }
+    val resultScroll = remember(searchSource) { LazyListState() }
     if (!active) return
     val names =
         remember(apps) {
@@ -157,45 +166,29 @@ fun Library(index: DbCopy, apps: JSONArray?, active: Boolean, open: (BackupFile)
             }
         }
         if (paths) {
-            val matches by
-                produceState<Result<List<BackupFile>>?>(null, index, query, page, group) {
-                    value = null
-                    delay(180)
-                    value =
-                        try {
-                            Result.success(withContext(Dispatchers.IO) {
-                                index.findFiles(query, page, group ?: FileGroup.Any)
-                            })
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            Result.failure(e)
-                        }
-                }
-            val results = matches?.getOrNull().orEmpty()
-            when {
-                matches == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
-                matches?.isFailure == true -> Text("Could not search this backup index.")
-                results.isEmpty() -> Text("No files match this search and category.", color = Muted)
-                else -> Text("Page ${page + 1} · ${minOf(results.size, 50)} files", color = Muted)
-            }
-            if (page > 0 || results.size > 50)
-                Row {
-                    TextButton({ page-- }, enabled = page > 0) { Text("Previous") }
-                    TextButton({ page++ }, enabled = results.size > 50) { Text("Next 50") }
-                }
-            LazyColumn(state = resultScroll) {
-                items(results.take(50)) { f ->
-                    Column(
-                        Modifier.fillMaxWidth().clickable { open(f) }.padding(vertical = 10.dp)
-                    ) {
-                        Text(f.path.substringAfterLast('/'), fontWeight = FontWeight.Bold)
-                        Text(
-                            f.domain.title(names) + " / " + f.path,
-                            color = Muted,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
+            ContinuousChunkList(
+                sourceKey = searchSource,
+                chunkSize = 50,
+                modifier = Modifier.fillMaxWidth().heightIn(max = 640.dp),
+                state = resultScroll,
+                emptyText = "No files match this search and category.",
+                load = { page ->
+                    if (page == 0) delay(180)
+                    val rows = withContext(Dispatchers.IO) {
+                        searchSource.index.findFiles(searchSource.query, page, searchSource.group)
                     }
+                    ScrollChunk(rows.take(50), more = rows.size > 50)
+                },
+            ) { f ->
+                Column(
+                    Modifier.fillMaxWidth().clickable { open(f) }.padding(vertical = 10.dp)
+                ) {
+                    Text(f.path.substringAfterLast('/'), fontWeight = FontWeight.Bold)
+                    Text(
+                        f.domain.title(names) + " / " + f.path,
+                        color = Muted,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                 }
             }
             return
