@@ -173,21 +173,24 @@ fun SourceEditor(
         field = v
         issue = ""
     }
-    val search = remember(value, find) { DocumentSearch(value, find) }
+    // Keep the query for reopening, but do not rescan the document while search is closed.
+    val search = if (searching) remember(value, find) { DocumentSearch(value, find) } else null
     val syntax = remember(code) { DocumentSyntax(code) }
-    val count = search.matches.size
+    val count = search?.matches?.size ?: 0
     val selected = field.selection
-    val match = if (selected.length == find.length)
+    val match = if (search != null && selected.length == find.length)
         search.matches.binarySearch(selected.min) else -1
     val focus = remember { FocusRequester() }
     val findFocus = remember { FocusRequester() }
     fun navigate(back: Boolean = false) {
+        if (search == null) return
         val at = if (back) search.previous(selected.min) else search.next(selected.max)
         if (at < 0) return
         focus.requestFocus()
         field = TextFieldValue(value, TextRange(at, at + find.length))
     }
     fun replaceOne() {
+        if (search == null) return
         val at = if (match >= 0) selected.min else search.next(selected.max)
         if (at < 0) return
         val updated = value.replaceRange(at, at + find.length, replacement)
@@ -332,7 +335,7 @@ fun SourceEditor(
                     }
             }
         }
-        if (searching) {
+        if (search != null) {
             val position = when {
                 find.isEmpty() -> "Enter text to find"
                 match >= 0 -> "Match ${match + 1} of $count"
@@ -355,8 +358,9 @@ fun SourceEditor(
                             }) { Icon(Icons.Rounded.Clear, "Clear search") }
                         }
                     } else null,
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = androidx.compose.foundation.text.KeyboardActions(
-                        onDone = { navigate() }
+                        onSearch = { navigate() }
                     ),
                 )
                 IconButton({ navigate(true) }, enabled = count > 0) {
@@ -413,7 +417,7 @@ fun SourceEditor(
                     if (event.type != KeyEventType.KeyDown || !event.isCtrlPressed)
                         return@onPreviewKeyEvent false
                     when (event.key) {
-                        Key.F -> searching = true
+                        Key.F -> if (searching) findFocus.requestFocus() else searching = true
                         Key.G -> jump = true
                         Key.Z -> if (!locked) history(event.isShiftPressed)
                         Key.Y -> if (!locked) history(true)
