@@ -248,11 +248,22 @@ fun Console(t: Tools) {
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    val connected = s.uid != null
+                    val connectionLabel = when {
+                        !connected -> "iPhone disconnected"
+                        s.transport.isBlank() -> "iPhone connected"
+                        else -> "iPhone connected via ${s.transport}"
+                    }
                     Text(
-                        s.transport.ifEmpty { "OFFLINE" },
+                        if (connected) s.transport.ifBlank { "CONNECTED" } else "OFFLINE",
+                        modifier = Modifier.clearAndSetSemantics {
+                            contentDescription = connectionLabel
+                            liveRegion = LiveRegionMode.Polite
+                        },
                         fontSize = 12.sp,
-                        color = if (s.uid != null) Mint else Muted,
+                        color = if (connected) Mint else Muted,
                         letterSpacing = 1.sp,
+                        maxLines = 1,
                     )
                     if (compactNavigation) ShellDestinationMenu(page, ::go)
                 }
