@@ -20,13 +20,6 @@ import java.net.URL
 import kotlin.math.*
 import kotlinx.coroutines.*
 
-private fun Geo.x() = (lon + 180) / 360
-
-private fun Geo.y() = (1 - asinh(tan(Math.toRadians(lat.coerceIn(-85.0511, 85.0511)))) / PI) / 2
-
-private fun unproject(x: Double, y: Double) =
-    Geo(Math.toDegrees(atan(sinh(PI * (1 - 2 * y.coerceIn(0.0, 1.0))))), (x - floor(x)) * 360 - 180)
-
 private val cache = android.util.LruCache<String, ImageBitmap>(48)
 
 @Composable
@@ -259,25 +252,17 @@ internal fun Atlas(
         if (path.size > 1)
             IconButton(
                 {
-                    val origin = path.first().x()
-                    fun local(g: Geo): Double {
-                        val dx = g.x() - origin
-                        return dx - round(dx)
+                    fitMapRoute(path, size.width, size.height, unit.toDouble())?.let {
+                        focus = it.center
+                        zoom = it.zoom
                     }
-                    val x0 = path.minOf(::local)
-                    val x1 = path.maxOf(::local)
-                    val y0 = path.minOf { it.y() }
-                    val y1 = path.maxOf { it.y() }
-                    focus = unproject(origin + (x0 + x1) / 2, (y0 + y1) / 2)
-                    zoom =
-                        log2(.70 * min(size.width / (x1 - x0), size.height / (y1 - y0)) / unit)
-                            .coerceIn(2.0, 19.0)
                 },
                 Modifier.align(Alignment.BottomStart)
                     .padding(10.dp)
                     .background(Ink, RoundedCornerShape(16.dp)),
+                enabled = size.width > 0 && size.height > 0,
             ) {
-                Icon(Icons.Rounded.CenterFocusStrong, "Fit route", tint = Mint)
+                Icon(Icons.Rounded.CenterFocusStrong, "Fit whole route", tint = Mint)
             }
         Text(
             "© OpenStreetMap contributors",

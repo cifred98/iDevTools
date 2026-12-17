@@ -369,67 +369,71 @@ class Editor : ComponentActivity() {
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
                         Text(
-                            if (s.ready) "iOS ${s.sdkVersion} installed" else "Build on this phone",
+                            if (s.ready) "iOS ${s.sdkVersion} installed" else "Set up the iOS SDK",
+                            Modifier.semantics { heading() },
                             style = MaterialTheme.typography.headlineSmall,
                         )
-                        Text("Swift 6.4.3   /   Clang 21   /   iOS 17+", color = lime)
-                        val release = latest ?: testedRelease
+                        if (s.ready) {
+                            Text("Studio is ready to build Swift, Objective-C and C projects offline.", color = muted)
+                            Button({ tab = 0 }, Modifier.fillMaxWidth()) { Text("Open source editor") }
+                            HorizontalDivider()
+                        } else {
+                            Text("Studio needs an Xcode archive before it can build iPhone apps.", color = muted)
+                        }
+                        Text(
+                            if (s.ready) "Replace the SDK" else "Already downloaded Xcode?",
+                            Modifier.semantics { heading() },
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        Text(
+                            "Choose the .xip archive from Files. Allow several GB of free space and keep Studio open while it extracts the SDK.",
+                            color = muted,
+                        )
+                        OutlinedButton(
+                            { pickSdk.launch(all) },
+                            Modifier.fillMaxWidth(),
+                            enabled = enabled,
+                        ) {
+                            Text(if (s.ready) "Choose replacement Xcode archive" else "Choose Xcode archive")
+                        }
+                        Text(
+                            "Need the archive?",
+                            Modifier.semantics { heading() },
+                            style = MaterialTheme.typography.titleMedium,
+                        )
                         fun open(url: String) {
                             runCatching {
                                     startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
                                 }
                                 .onFailure {
-                                    s.status = "Install a browser to open Apple downloads."
+                                    s.status = "Could not open Apple’s downloads. Check that a web browser is available."
                                 }
                         }
-                        Text(
-                            when {
-                                unavailable ->
-                                    "Release feed unavailable · showing the tested version"
-                                latest == null -> "Checking xcodereleases.com…"
-                                else ->
-                                    "Latest stable · Xcode ${release.version} · iOS ${release.sdk}"
-                            },
-                            color = muted,
-                        )
+                        Text("Studio was tested with Xcode ${testedRelease.version}. Sign in on Apple’s website if asked.", color = muted)
                         OutlinedButton(
-                            { open(release.download) },
+                            { open(testedRelease.download) },
                             Modifier.fillMaxWidth(),
                             enabled = enabled,
-                        ) {
-                            Text("Download Xcode ${release.version}")
-                        }
-                        if (release.version != testedRelease.version)
-                            TextButton({ open(testedRelease.download) }) {
-                                Text("Download tested Xcode 27.3")
-                            }
-                        if (unavailable) TextButton({ check++ }) { Text("Retry check") }
+                        ) { Text("Download tested Xcode ${testedRelease.version}") }
                         Text(
-                            "Sign in on Apple’s website if asked. Once the download finishes, choose the .xip from Files. Keep Studio open during extraction. Allow several GB of free space.",
+                            when {
+                                unavailable -> "Could not check for a newer release. The tested download above is still available."
+                                latest == null -> "Checking for a newer Xcode release…"
+                                else -> "Latest stable: Xcode ${latest?.version} · iOS ${latest?.sdk}"
+                            },
+                            Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                             color = muted,
                         )
+                        latest?.takeIf { it.version != testedRelease.version }?.let { release ->
+                            TextButton({ open(release.download) }, enabled = enabled) {
+                                Text("Download newer Xcode ${release.version}")
+                            }
+                        }
+                        if (unavailable)
+                            TextButton({ check++ }, enabled = enabled) { Text("Retry release check") }
                         TextButton({ open("https://developer.apple.com/download/all/?q=Xcode") }) {
                             Text("Apple Developer downloads")
                         }
-                        Text(
-                            "Tested with Xcode 27.3. Other toolchain versions may require a Studio update.",
-                            color = muted,
-                        )
-                        Text(
-                            "After setup you can build Swift, Objective-C and C projects offline. The editor saves changes on this phone.",
-                            color = muted,
-                        )
-                        Button(
-                            { pickSdk.launch(all) },
-                            Modifier.fillMaxWidth(),
-                            enabled = enabled,
-                        ) {
-                            Text(if (s.ready) "Replace SDK" else "Choose Xcode archive")
-                        }
-                        if (s.ready)
-                            OutlinedButton({ tab = 0 }, Modifier.fillMaxWidth()) {
-                                Text("Open editor")
-                            }
                     }
             }
         }

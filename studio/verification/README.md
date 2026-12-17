@@ -45,3 +45,13 @@ file, switch away and back, and verify the edit is retained. Choose Export a
 source copy and verify the Android file picker opens; canceling should leave
 the source unchanged. During a Studio job the editor should report that editing
 is paused and not accept edits.
+
+## SDK setup screen
+
+Android smoke check: Start Studio with no SDK. The SDK tab should explain the
+prerequisite, offer an archive picker, and always show the tested download,
+even if the latest-release lookup fails. Cancel the picker to verify setup is
+unchanged. With an installed SDK, verify Open source editor returns to Source
+and the archive picker is described as replacement. With TalkBack, navigate
+by heading and check that release lookup results are announced. This check
+does not require fetching or replacing a real SDK.

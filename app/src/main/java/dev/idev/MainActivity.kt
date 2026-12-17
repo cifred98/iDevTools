@@ -15,6 +15,8 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.*
@@ -139,9 +141,15 @@ fun Console(t: Tools) {
     var advanced by rememberSaveable { mutableStateOf(false) }
     var confirm by remember(s.uid, s.transport) { mutableStateOf<Pair<String, () -> Unit>?>(null) }
     val guarded = LocalDocumentGuard.current
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
     fun go(index: Int) {
         if (index == page) return
         guarded {
+            // Keep the editor focused if navigation is canceled. Once it is accepted,
+            // do not carry the old tool’s focus or keyboard into the next destination.
+            focus.clearFocus(force = true)
+            keyboard?.hide()
             if (t.state.value.task == "screen") t.stop()
             page = index
             t.clearResult()

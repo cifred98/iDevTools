@@ -190,9 +190,9 @@ fun BrowserPane(
         ready && (selected.isEmpty() || selected in names), { operation = "" }) { name ->
         val source = if (selected.isEmpty()) "" else childPath(dir, selected)
         if (source.isNotEmpty()) knownFolders.remove(source)
+        // Preserve the filtered view while this request is pending and if it fails.
         action(operation, dir, source, name)
         operation = ""
-        clear()
     }
     if (operation.isNotEmpty() && operation != "delete") return
     if (connected) BrowserCrumbs(dir) { if (!busy) open(it) }
@@ -219,7 +219,6 @@ fun BrowserPane(
                 knownFolders.remove(moving)
                 action("rename", dir, moving, leaf)
                 moving = ""
-                clear()
             }, enabled = ready && !same && collision == null && dir != moving && !dir.startsWith(moving + "/")) {
                 Text("Move here")
             }
@@ -338,7 +337,7 @@ fun BrowserPane(
                     }
                     DropdownMenu(menu == "item" && selected == name, { menu = "" }) {
                         DropdownMenuItem({ Text("Rename") }, { menu = ""; operation = "rename" })
-                        DropdownMenuItem({ Text("Move") }, { menu = ""; moving = path; clear() })
+                        DropdownMenuItem({ Text("Move") }, { menu = ""; moving = path })
                         DropdownMenuItem({ Text("Delete", color = MaterialTheme.colorScheme.error) },
                             { menu = ""; operation = "delete" })
                     }

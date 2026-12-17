@@ -1,5 +1,6 @@
 package dev.idev
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -219,39 +220,7 @@ fun SourceEditor(
                 value.forEachIndexed { i, c -> if (c == '\n') add(i + 1) }
             }
         }
-    if (jump) {
-        var line by remember { mutableStateOf("") }
-        val offset = line.toIntOrNull()?.let { lines.getOrNull(it - 1) }
-        AlertDialog(
-            onDismissRequest = { jump = false },
-            title = { Text("Go to line") },
-            text = {
-                OutlinedTextField(
-                    line,
-                    { line = it.filter(Char::isDigit) },
-                    singleLine = true,
-                    label = { Text("1 – ${lines.size} on this page") },
-                    keyboardOptions =
-                        androidx.compose.foundation.text.KeyboardOptions(
-                            keyboardType = KeyboardType.Number
-                        ),
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    {
-                        jump = false
-                        focus.requestFocus()
-                        field = field.copy(selection = TextRange(offset!!))
-                    },
-                    enabled = offset != null,
-                ) {
-                    Text("Go")
-                }
-            },
-            dismissButton = { TextButton({ jump = false }) { Text("Cancel") } },
-        )
-    }
+    var jumpTarget by remember { mutableStateOf<Int?>(null) }
     var structured by remember { mutableStateOf(plist) }
     if (fields.isNotEmpty() && !full && !locked) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -272,6 +241,51 @@ fun SourceEditor(
         }
     }
     val editor: @Composable ColumnScope.() -> Unit = {
+        LaunchedEffect(jumpTarget) {
+            jumpTarget?.let { offset ->
+                field = field.copy(selection = TextRange(offset), composition = null)
+                focus.requestFocus()
+                jumpTarget = null
+            }
+        }
+        // Keep input in the editor window. A nested window can steal focus from the IME.
+        if (jump) {
+            var line by remember { mutableStateOf("") }
+            val offset = line.toIntOrNull()?.let { lines.getOrNull(it - 1) }
+            val inputFocus = remember { FocusRequester() }
+            fun go() {
+                if (offset == null) return
+                jumpTarget = offset
+                jump = false
+            }
+            BackHandler { jump = false }
+            Column(
+                Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text("Go to line", style = MaterialTheme.typography.titleMedium)
+                OutlinedTextField(
+                    line,
+                    { line = it.filter { c -> c in '0'..'9' }.take(10) },
+                    Modifier.fillMaxWidth().focusRequester(inputFocus).testTag("documentLineInput"),
+                    singleLine = true,
+                    label = { Text("Line number") },
+                    supportingText = { Text("Enter 1 to ${lines.size} on this page") },
+                    isError = line.isNotEmpty() && offset == null,
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                        keyboardType = KeyboardType.Number,
+                        imeAction = ImeAction.Go,
+                    ),
+                    keyboardActions = androidx.compose.foundation.text.KeyboardActions(onGo = { go() }),
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton({ jump = false }) { Text("Cancel") }
+                    TextButton(::go, enabled = offset != null) { Text("Go") }
+                }
+            }
+            LaunchedEffect(Unit) { inputFocus.requestFocus() }
+        }
+
         Row(
             Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(18.dp)),
             verticalAlignment = Alignment.CenterVertically,
