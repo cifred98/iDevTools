@@ -6,7 +6,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
@@ -53,12 +53,37 @@ internal fun ShellNavigation(page: Int, rail: Boolean, navigate: (Int) -> Unit) 
     }
 }
 
+// When split-screen leaves too little height for the bottom bar, keep the same
+// destinations available without taking up another row of the tool viewport.
+@Composable
+internal fun ShellDestinationMenu(page: Int, navigate: (Int) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { expanded = true }) {
+            Icon(Icons.Rounded.Menu, contentDescription = "Navigate to")
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            destinations.forEach { item ->
+                DropdownMenuItem(
+                    text = { Text(item.title) },
+                    leadingIcon = { Icon(item.icon, contentDescription = null) },
+                    onClick = {
+                        expanded = false
+                        navigate(item.id)
+                    },
+                    enabled = item.id != page,
+                )
+            }
+        }
+    }
+}
+
 @Composable
 internal fun ShellFrame(
     page: Int,
     showNavigation: Boolean,
     navigate: (Int) -> Unit,
-    content: @Composable ColumnScope.() -> Unit,
+    content: @Composable ColumnScope.(compactNavigation: Boolean) -> Unit,
 ) {
     val config = androidx.compose.ui.platform.LocalConfiguration.current
     val rail = config.screenWidthDp >= 720 ||
@@ -71,7 +96,7 @@ internal fun ShellFrame(
             Modifier.windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))
         } else Modifier
         Column(Modifier.weight(1f).fillMaxHeight().then(bottomInset)) {
-            content()
+            content(showNavigation && !rail && !bottom && !keyboard)
             if (bottom) ShellNavigation(page, false, navigate)
         }
     }

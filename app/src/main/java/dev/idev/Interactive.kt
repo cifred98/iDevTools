@@ -223,6 +223,7 @@ fun ColumnScope.LocationPanel(
                 if (routing) path else emptyList(),
                 chosen,
                 routing,
+                draft.viewport,
                 mapModifier.fillMaxSize(),
                 ::place,
             )
@@ -753,6 +754,7 @@ fun ColumnScope.LocationPanel(
 
 class RouteDraft {
     val pin = mutableStateOf(Geo(0.0, 0.0))
+    internal val viewport = AtlasViewport(pin.value)
     val selected = mutableStateOf(false)
     val routing = mutableStateOf(false)
     val streets = mutableStateOf(true)

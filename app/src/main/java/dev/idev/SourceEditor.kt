@@ -12,6 +12,8 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.input.key.Key
@@ -177,6 +179,7 @@ fun SourceEditor(
     val match = if (selected.length == find.length)
         search.matches.binarySearch(selected.min) else -1
     val focus = remember { FocusRequester() }
+    val findFocus = remember { FocusRequester() }
     fun navigate(back: Boolean = false) {
         val at = if (back) search.previous(selected.min) else search.next(selected.max)
         if (at < 0) return
@@ -317,18 +320,27 @@ fun SourceEditor(
         }
         if (searching) {
             val position = when {
-                find.isEmpty() -> "Find on page"
+                find.isEmpty() -> "Enter text to find"
                 match >= 0 -> "Match ${match + 1} of $count"
                 count == 0 -> "No matches"
-                else -> "$count on page"
+                else -> if (count == 1) "1 match on page" else "$count matches on page"
             }
+            LaunchedEffect(Unit) { findFocus.requestFocus() }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(
                     find,
                     { find = it },
-                    Modifier.weight(1f).testTag("documentFind"),
+                    Modifier.weight(1f).testTag("documentFind").focusRequester(findFocus),
                     singleLine = true,
-                    label = { Text(position) },
+                    label = { Text("Find on page") },
+                    trailingIcon = if (find.isNotEmpty()) {
+                        {
+                            IconButton({
+                                find = ""
+                                findFocus.requestFocus()
+                            }) { Icon(Icons.Rounded.Clear, "Clear search") }
+                        }
+                    } else null,
                     keyboardActions = androidx.compose.foundation.text.KeyboardActions(
                         onDone = { navigate() }
                     ),
@@ -343,6 +355,13 @@ fun SourceEditor(
                     Icon(Icons.Rounded.Close, "Close search")
                 }
             }
+            Text(
+                position,
+                Modifier.testTag("documentFindStatus").semantics {
+                    liveRegion = LiveRegionMode.Polite
+                },
+                style = MaterialTheme.typography.labelMedium,
+            )
             if (!locked) {
                 Row(
                     Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),

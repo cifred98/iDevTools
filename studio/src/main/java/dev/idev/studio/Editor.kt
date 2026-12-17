@@ -59,6 +59,7 @@ class Editor : ComponentActivity() {
     private fun Workspace(s: Studio) {
         var tab by rememberSaveable { mutableIntStateOf(if (s.ready) 0 else 2) }
         var expanded by rememberSaveable { mutableStateOf(false) }
+        var largeEditorText by rememberSaveable { mutableStateOf(false) }
         val focusMode = tab == 0 && expanded
         BackHandler(focusMode) { expanded = false }
         var latest by remember { mutableStateOf<Release?>(null) }
@@ -129,7 +130,7 @@ class Editor : ComponentActivity() {
                     Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    listOf("Source", "Signing", "SDK", "Store").forEachIndexed { index, name ->
+                    listOf("Source", "Signing", "SDK", "App Store").forEachIndexed { index, name ->
                         FilterChip(tab == index, { tab = index }, { Text(name) })
                     }
                 }
@@ -149,7 +150,7 @@ class Editor : ComponentActivity() {
                     if (s.log.isNotEmpty()) TextButton({ diagnostics = true }) { Text("Log") }
                 }
             when (tab) {
-                3 -> StorePanel(s)
+                3 -> AppStoreLinks()
                 0 -> {
                     ProjectToolbar(
                         s,
@@ -158,6 +159,8 @@ class Editor : ComponentActivity() {
                         { saveSource.launch(s.path.substringAfterLast('/')) },
                         focusMode,
                         { expanded = it },
+                        largeEditorText,
+                        { largeEditorText = !largeEditorText },
                     )
                     key(s.github, s.path) {
                         OutlinedTextField(
@@ -165,6 +168,11 @@ class Editor : ComponentActivity() {
                             { s.edit(it, s.bundle) },
                             Modifier.weight(1f).fillMaxWidth(),
                             readOnly = !enabled,
+                            label = { Text("Source editor") },
+                            supportingText = if (focusMode) null else ({
+                                Text(if (enabled) "Edits are saved in Studio. Export a copy from File options."
+                                    else "Editing is paused while Studio is working.")
+                            }),
                             visualTransformation = SwiftColors,
                             keyboardOptions =
                                 androidx.compose.foundation.text.KeyboardOptions(
@@ -173,7 +181,8 @@ class Editor : ComponentActivity() {
                             textStyle =
                                 MaterialTheme.typography.bodyMedium.copy(
                                     fontFamily = FontFamily.Monospace,
-                                    lineHeight = 21.sp,
+                                    fontSize = if (largeEditorText) 20.sp else 14.sp,
+                                    lineHeight = if (largeEditorText) 29.sp else 21.sp,
                                     color = Color(0xffe6f4eb),
                                 ),
                             colors =
@@ -506,6 +515,8 @@ private fun ProjectToolbar(
     save: () -> Unit,
     focusMode: Boolean,
     expand: (Boolean) -> Unit,
+    largeEditorText: Boolean,
+    toggleEditorText: () -> Unit,
 ) {
     var importing by rememberSaveable { mutableStateOf(false) }
     var files by remember { mutableStateOf(false) }
@@ -528,7 +539,7 @@ private fun ProjectToolbar(
         Box(Modifier.weight(1f)) {
             TextButton({ files = true }, enabled = enabled) {
                 Text(
-                    s.path.substringAfterLast('/') + " ▾",
+                    "File options: " + s.path.substringAfterLast('/') + " ▾",
                     maxLines = 1,
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                 )
@@ -542,6 +553,14 @@ private fun ProjectToolbar(
                     },
                 )
                 DropdownMenuItem(
+                    text = { Text(if (largeEditorText) "Use standard editor text" else "Use larger editor text") },
+                    onClick = {
+                        files = false
+                        toggleEditorText()
+                    },
+                )
+                HorizontalDivider()
+                DropdownMenuItem(
                     text = { Text("Replace current source file…") },
                     onClick = {
                         files = false
@@ -549,7 +568,7 @@ private fun ProjectToolbar(
                     },
                 )
                 DropdownMenuItem(
-                    text = { Text("Save current file as…") },
+                    text = { Text("Export a source copy…") },
                     onClick = {
                         files = false
                         save()

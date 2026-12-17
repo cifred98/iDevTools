@@ -57,19 +57,36 @@ private fun Tile(id: String, modifier: Modifier) {
     }
 }
 
+/** In-memory camera state lives with the route draft, not a particular layout or tab. */
+internal class AtlasViewport(initial: Geo) {
+    val center = mutableStateOf(initial)
+    val zoom = mutableDoubleStateOf(2.0)
+    private var lastSelection: Geo? = null
+
+    fun selectionChanged(pin: Geo, selected: Boolean, preserveCenter: Boolean) {
+        val selection = pin.takeIf { selected }
+        if (selection != null && selection != lastSelection && !preserveCenter) {
+            center.value = selection
+            if (zoom.doubleValue == 2.0) zoom.doubleValue = 14.0
+        }
+        lastSelection = selection
+    }
+}
+
 @Composable
-fun Atlas(
+internal fun Atlas(
     pin: Geo,
     path: List<Geo>,
     live: Geo?,
     stops: List<Geo>,
     selected: Boolean,
     routing: Boolean,
+    viewport: AtlasViewport,
     modifier: Modifier = Modifier,
     select: (Geo) -> Unit,
 ) {
-    var focus by remember { mutableStateOf(pin) }
-    var zoom by remember { mutableDoubleStateOf(if (selected) 14.0 else 2.0) }
+    var focus by viewport.center
+    var zoom by viewport.zoom
     var size by remember { mutableStateOf(IntSize.Zero) }
     val density = androidx.compose.ui.platform.LocalDensity.current
     val unit = with(density) { 224.dp.toPx() }
@@ -81,10 +98,7 @@ fun Atlas(
     val top = focus.y() * world - size.height / 2
     var tapped by remember { mutableStateOf<Geo?>(null) }
     LaunchedEffect(pin, selected) {
-        if (selected && (pin != tapped || !routing)) {
-            focus = pin
-            if (zoom == 2.0) zoom = 14.0
-        }
+        viewport.selectionChanged(pin, selected, preserveCenter = routing && pin == tapped)
         tapped = null
     }
     val current by rememberUpdatedState(select)

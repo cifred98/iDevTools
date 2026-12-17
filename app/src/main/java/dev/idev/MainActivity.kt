@@ -207,7 +207,7 @@ fun Console(t: Tools) {
             }
         }
     }
-    ShellFrame(page, !full && s.task != "screen", ::go) {
+    ShellFrame(page, !full && s.task != "screen", ::go) { compactNavigation ->
         Column(
             if (full) Modifier.fillMaxSize().background(Color.Black)
             else
@@ -246,6 +246,7 @@ fun Console(t: Tools) {
                         color = if (s.uid != null) Mint else Muted,
                         letterSpacing = 1.sp,
                     )
+                    if (compactNavigation) ShellDestinationMenu(page, ::go)
                 }
                 if (
                     page >= 0 &&

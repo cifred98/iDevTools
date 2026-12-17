@@ -23,6 +23,8 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.json.JSONObject
@@ -238,16 +240,27 @@ fun BrowserPane(
         },
     )
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text("${entries.size} items", Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, color = Muted)
+        Text(
+            if (entries.size == 1) "1 item" else "${entries.size} items",
+            Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            color = Muted,
+        )
         IconToggleButton(mediaOnly, { filters[dir] = it }) {
             Icon(Icons.Rounded.PermMedia, "Media only")
         }
         Box {
-            IconButton({ menu = "sort" }) { Icon(Icons.Rounded.Sort, "Sort files") }
+            val sortLabels = listOf("Name · A to Z", "Name · Z to A", "File type")
+            IconButton(
+                { menu = "sort" },
+                Modifier.semantics { stateDescription = sortLabels[sort] },
+            ) { Icon(Icons.Rounded.Sort, "Sort files") }
             DropdownMenu(menu == "sort", { menu = "" }) {
-                listOf("Name · A to Z", "Name · Z to A", "File type").forEachIndexed { i, label ->
+                sortLabels.forEachIndexed { i, label ->
                     DropdownMenuItem(
                         text = { Text(label) },
+                        modifier = Modifier.semantics { this.selected = i == sort },
                         leadingIcon = { if (i == sort) Icon(Icons.Rounded.Check, null) },
                         onClick = { sort = i; menu = "" },
                     )
@@ -255,7 +268,7 @@ fun BrowserPane(
             }
         }
         IconButton({ grid = !grid; setGrid(grid) }) {
-            Icon(if (grid) Icons.Rounded.ViewList else Icons.Rounded.GridView, "Switch layout")
+            Icon(if (grid) Icons.Rounded.ViewList else Icons.Rounded.GridView, if (grid) "Switch to list view" else "Switch to grid view")
         }
         IconButton({ open(dir) }, enabled = ready) { Icon(Icons.Rounded.Refresh, "Refresh folder") }
         Box {
