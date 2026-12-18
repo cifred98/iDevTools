@@ -2,7 +2,6 @@ package dev.idev
 
 import android.Manifest
 import android.content.pm.PackageManager
-import android.os.Build
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.test.core.app.ActivityScenario
@@ -19,15 +18,31 @@ class MainFilesSmokeTest {
     fun realActivityNavigatesFromHomeToSyntheticFilesAndBack() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
-        assertEquals("Use -PstudioTests on a disposable emulator", "dev.idev.sandbox", context.packageName)
-        assertTrue("Use a disposable API 34–36 emulator to avoid local discovery", Build.VERSION.SDK_INT in 34..36)
+        assertEquals("Use -PstudioTests", "dev.idev.sandbox", context.packageName)
+        assertFalse("Keep local network access disabled in the sandbox",
+            context.checkSelfPermission("android.permission.ACCESS_LOCAL_NETWORK") ==
+                PackageManager.PERMISSION_GRANTED)
         assertTrue("Pregrant notification permission on the sandbox",
             context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
                 PackageManager.PERMISSION_GRANTED)
         val usb = context.getSystemService(android.hardware.usb.UsbManager::class.java)!!
-        assertFalse("Do not attach an iPhone to the test emulator",
+        assertFalse("Do not attach an iPhone to the test device",
             usb.deviceList.values.any { it.vendorId == 1452 })
 
+        // Suppress the discovery prompt without granting network access.
+        val prefs = (context.applicationContext as Tools).prefs
+        val askedLocal = prefs.all["askedLocal"] as? Boolean
+        try {
+            prefs.edit().putBoolean("askedLocal", true).apply()
+            verifyNavigation()
+        } finally {
+            val edit = prefs.edit()
+            if (askedLocal == null) edit.remove("askedLocal") else edit.putBoolean("askedLocal", askedLocal)
+            edit.apply()
+        }
+    }
+
+    private fun verifyNavigation() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             lateinit var previous: State
             scenario.onActivity { activity ->

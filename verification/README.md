@@ -32,7 +32,7 @@ production code in the host checks.
 
 ## Android UI workflows
 
-With the project SDK setup and a disposable API 34+ emulator, run:
+With the project SDK setup and a connected Android device, run:
 
 ```sh
 ./gradlew -PstudioTests :app:connectedDebugAndroidTest \
@@ -46,9 +46,9 @@ versus explicit discard. A synthetic listing and callback store replace the
 transport. These tests do not launch the full app, exercise physical-device I/O
 or establish persistence after reconnecting.
 
-For the additional real-`MainActivity` smoke path, use a fresh, unpaired
-portrait API 34–36 emulator (no physical iPhone, no saved connections, and no
-local-network access). Install the sandbox and pregrant notifications so a
+For the additional real-`MainActivity` smoke path, use an unpaired Android device
+in portrait orientation with no iPhone attached. Keep saved connections out of
+the sandbox and leave local network access disabled. Grant notifications so a
 system dialog cannot cover the UI:
 
 ```sh
