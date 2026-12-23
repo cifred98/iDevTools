@@ -415,7 +415,7 @@ fun DocumentEditor(
         var note by remember { mutableStateOf("") }
         var confirm by remember { mutableStateOf(false) }
         val state by t.state.collectAsState()
-        val device = remember { state.uid }
+        val device = remember { if (live) state.fileOwner else state.uid }
         val baseline = remember { mutableStateOf(source) }
         var saving by remember { mutableStateOf(false) }
         var processing by remember { mutableStateOf(false) }

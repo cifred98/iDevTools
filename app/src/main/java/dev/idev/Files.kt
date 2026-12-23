@@ -17,11 +17,22 @@ import androidx.compose.ui.*
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.unit.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.update
 import org.json.JSONObject
 
 fun parentPath(path: String) = path.trimEnd('/').substringBeforeLast('/').ifEmpty { "/" }
 
 fun childPath(dir: String, name: String) = dir.trimEnd('/') + "/" + name
+
+// Keep the editor mounted during a transport drop. Only the original device
+// may regain write access, and folder listings must be fetched again.
+internal fun State.retainOpenFile(nextUid: String?): State {
+    val metadata = reports["browse"]
+    return if (file != null && fileOwner != null && metadata != null &&
+        (nextUid == null || nextUid == fileOwner)
+    ) copy(reports = mapOf("browse" to metadata))
+    else copy(reports = emptyMap(), file = null, fileOwner = null)
+}
 
 @Composable
 fun Files(t: Tools, s: State) {
@@ -35,7 +46,7 @@ fun Files(t: Tools, s: State) {
         Backups(t)
         return
     }
-    key(s.uid) { DeviceFiles(t, s) }
+    key(s.fileOwner ?: s.uid) { DeviceFiles(t, s) }
 }
 
 @Composable
@@ -46,7 +57,13 @@ private fun DeviceFiles(t: Tools, s: State) {
     val isFile = folder?.has("size") == true
     val dir = if (isFile) parentPath(path) else path
     fun open(p: String) {
-        if (!s.busy) guarded { t.command("browse", p) }
+        if (!s.busy) guarded {
+            if (t.state.value.uid != null) t.command("browse", p)
+            else {
+                t.clearResult()
+                t.state.update { it.copy(reports = it.reports - "browse") }
+            }
+        }
     }
     var preparing by remember { mutableStateOf(false) }
     var picked by remember(dir) { mutableStateOf<android.net.Uri?>(null) }
@@ -123,7 +140,10 @@ private fun DeviceFiles(t: Tools, s: State) {
     )
     if (!isFile || folder == null) return
     BackHandler { open(dir) }
-    BrowserCrumbs(dir, ::open)
+    if (s.uid == null) {
+        Text("Offline · Export a copy or reconnect to save to iPhone.", color = Muted)
+        TextButton({ open(dir) }) { Text("Close file") }
+    } else BrowserCrumbs(dir, ::open)
     var exportPath by rememberSaveable { mutableStateOf<String?>(null) }
     var exportFile by rememberSaveable { mutableStateOf<String?>(null) }
     val save =

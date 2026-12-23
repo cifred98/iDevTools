@@ -25,14 +25,17 @@ class Route(val points: List<String>) {
     var stopped = false
         private set
 
-    fun current() = if (stopped) null else points.getOrNull(next)
+    private var replay = false
+
+    fun current() = if (stopped) null else points.getOrNull(if (replay) next - 1 else next)
 
     fun accepted() {
-        if (current() != null) next++
+        if (current() == null) return
+        if (replay) replay = false else next++
     }
 
     fun reconnect() {
-        if (!stopped && next > 0) next--
+        if (!stopped && next > 0) replay = true
     }
 
     fun stop() {

@@ -25,3 +25,12 @@ internal suspend fun <T> retryTrusted(
     }
     return RetryResult.Transient
 }
+
+// A sleeping phone can remain unavailable indefinitely. Delay only between attempts.
+internal suspend fun retryWifi(wait: suspend (Long) -> Unit, connect: suspend () -> Boolean) {
+    var backoff = 1000L
+    while (!connect()) {
+        wait(backoff)
+        backoff = (backoff * 2).coerceAtMost(8000L)
+    }
+}

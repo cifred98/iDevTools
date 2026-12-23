@@ -162,8 +162,13 @@ fun Console(t: Tools) {
             else t.message("Wi-Fi discovery needs local network access. USB remains available.")
         }
     val permission = rememberLauncherForActivityResult(RequestPermission()) {}
-    LaunchedEffect(s.uid) {
-        if (s.uid != null) permission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+    LaunchedEffect(s.uid, s.reconnecting) {
+        if ((s.uid != null || s.reconnecting) && !t.prefs.getBoolean("askedNotifications", false)) {
+            t.prefs.edit().putBoolean("askedNotifications", true).apply()
+            if (t.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+                android.content.pm.PackageManager.PERMISSION_GRANTED)
+                permission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        }
     }
     var visible by remember { mutableStateOf(true) }
     LaunchedEffect(visible) {
@@ -180,7 +185,7 @@ fun Console(t: Tools) {
             }
         }
     }
-    val owner = androidx.compose.ui.platform.LocalContext.current as ComponentActivity
+    val owner = LocalActivity.current as ComponentActivity
     DisposableEffect(owner) {
         val observer =
             androidx.lifecycle.LifecycleEventObserver { _, event ->
@@ -198,7 +203,7 @@ fun Console(t: Tools) {
     val scroll = if (page < 0) homeScroll else key(page) { rememberScrollState() }
     var full by remember(page, s.task) { mutableStateOf(false) }
     BackHandler(full) { full = false }
-    val window = (androidx.compose.ui.platform.LocalContext.current as android.app.Activity).window
+    val window = owner.window
     DisposableEffect(full) {
         val controller = window.insetsController
         val bars = android.view.WindowInsets.Type.systemBars()
@@ -250,6 +255,7 @@ fun Console(t: Tools) {
                     )
                     val connected = s.uid != null
                     val connectionLabel = when {
+                        s.reconnecting -> "Reconnecting to iPhone"
                         !connected -> "iPhone disconnected"
                         s.transport.isBlank() -> "iPhone connected"
                         else -> "iPhone connected via ${s.transport}"
@@ -284,7 +290,7 @@ fun Console(t: Tools) {
                                 listOf(
                                     "Folder created", "File created", "File exported", "Uploaded", "Renamed", "Moved", "Deleted",
                                     "Change saved. Refresh the folder to see it.",
-                                    "Simulated",
+
                                     "Real location restored",
                                     "Close requested",
                                     "Restart requested",
@@ -358,6 +364,8 @@ fun Console(t: Tools) {
                         if (s.reconnecting) {
                             LinearProgressIndicator(Modifier.fillMaxWidth())
                             TextButton(t::cancelPairedRetry) { Text("Stop reconnecting") }
+                        } else if (s.uid != null && s.transport != "USB") {
+                            TextButton(t::disconnect) { Text("Disconnect and stop Wi-Fi monitoring") }
                         } else if (s.canRetryPaired) {
                             OutlinedButton(t::retryPaired) { Text("Retry paired iPhone") }
                         }
@@ -419,8 +427,7 @@ fun Console(t: Tools) {
                                 }
                             }
                         }
-                        if (s.uid == null)
-                            ConnectionSteps()
+                        if (s.uid == null && s.saved.isEmpty()) ConnectionSteps()
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             if (s.uid == null || s.setup != null)
                                 Button({ if (s.uid == null) t.scan() else t.checkSetup() }) {
@@ -459,7 +466,7 @@ fun Console(t: Tools) {
                                 }
                                 DeviceIp(t, uid, name, s.customIps[uid], s.uid == uid && s.transport == "USB")
                                 s.nearby.values.distinct().filterNot { it == s.customIps[uid] }.forEach { ip ->
-                                    if (uid != s.uid || s.transport != "USB")
+                                    if (uid != s.uid || (s.transport != "USB" && !t.isConnectedTo(uid, ip)))
                                         Action("Connect $name via $ip") { t.wifi(ip, uid) }
                                 }
                             }
@@ -476,9 +483,9 @@ fun Console(t: Tools) {
                                         )
                                     }
                                 Action("Check USB cable") { t.scan() }
-                                if (s.uid != null) TextButton(t::disconnect) { Text("Disconnect") }
+                                if (s.transport == "USB") TextButton(t::disconnect) { Text("Disconnect") }
                                 Action("Enable Wi-Fi pairing") { t.command("wireless") }
-                                Text("Disconnect after ${s.idle} idle minutes", color = Muted)
+                                Text("Disconnect USB after ${s.idle} idle minutes", color = Muted)
                                 Slider(
                                     s.idle.toFloat(),
                                     { v ->

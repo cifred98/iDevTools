@@ -85,11 +85,13 @@ internal fun ShellFrame(
     navigate: (Int) -> Unit,
     content: @Composable ColumnScope.(compactNavigation: Boolean) -> Unit,
 ) {
-    val config = androidx.compose.ui.platform.LocalConfiguration.current
-    val rail = config.screenWidthDp >= 720 ||
-        (config.screenWidthDp >= 540 && config.screenHeightDp < 480)
-    val keyboard = WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current) > 0
-    val bottom = showNavigation && !rail && !keyboard && config.screenHeightDp >= 480
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val size = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize
+    val width = with(density) { size.width.toDp() }
+    val height = with(density) { size.height.toDp() }
+    val rail = width >= 720.dp || (width >= 540.dp && height < 480.dp)
+    val keyboard = WindowInsets.ime.getBottom(density) > 0
+    val bottom = showNavigation && !rail && !keyboard && height >= 480.dp
     Row(Modifier.fillMaxSize()) {
         if (showNavigation && rail) ShellNavigation(page, true, navigate)
         val bottomInset = if (showNavigation && !bottom) {

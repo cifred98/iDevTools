@@ -17,7 +17,6 @@ import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
@@ -278,7 +277,10 @@ fun ColumnScope.LocationPanel(
                         when {
                             active && s.uid == null -> "iPhone disconnected"
                             active && s.paused -> "Paused"
+                            active && s.uid == null -> "Route offline"
+                            active && s.paused -> "Route paused"
                             active -> "Simulating · $speed km/h"
+                            !routing && chosen && s.fixedPosition == pin.toString() -> "Simulating here"
                             routing -> "${path.size} stops · $speed km/h"
                             chosen -> "Selected location"
                             else -> "Single location"
@@ -635,32 +637,18 @@ fun ColumnScope.LocationPanel(
                 }
                 if (pane == "Joystick" || pane == "More") {
                     if (pane == "Joystick" && draft.selected.value) {
-                        Text("Tap the pad to nudge the simulated location.", color = Muted)
-                        val y = pin.lat
-                        val x = pin.lon
-                        fun move(a: Double, b: Double) {
-                            pin = Geo(a, b)
-                        }
-                        Canvas(
-                            Modifier.size(112.dp).align(Alignment.CenterHorizontally).pointerInput(
-                                x,
-                                y,
-                            ) {
-                                detectTapGestures { p ->
-                                    val a =
-                                        (y - (p.y / size.height - .5) * .002).coerceIn(-90.0, 90.0)
-                                    val b =
-                                        (x + (p.x / size.width - .5) * .002).coerceIn(-180.0, 180.0)
-                                    move(a, b)
-                                    if (canSend) t.command("gps", "[$a,$b]")
-                                }
-                            }
-                        ) {
-                            drawCircle(Muted.copy(alpha = .22f))
-                            drawCircle(Mint, 18f)
-                            drawLine(Mint, Offset(center.x, 0f), Offset(center.x, size.height), 2f)
-                            drawLine(Mint, Offset(0f, center.y), Offset(size.width, center.y), 2f)
-                        }
+                        Text("Hold to move · Release to stop", color = Muted)
+                        GpsJoystick(
+                            enabled = s.uid != null && s.task.isEmpty(),
+                            maximum = speed,
+                            modifier = Modifier.align(Alignment.CenterHorizontally),
+                            move = t::steer,
+                        )
+                        Text("%.6f, %.6f".format(java.util.Locale.US, pin.lat, pin.lon), color = Mint)
+                        if (s.uid == null) Text(if (s.reconnecting) "Reconnecting to iPhone…" else "Connect your iPhone to move.", color = Muted)
+                        else if (s.status.startsWith("Unable to simulate")) Text(s.status, color = MaterialTheme.colorScheme.error)
+                        Text("Maximum speed · $speed km/h")
+                        Slider(speed.toFloat(), { speed = it.roundToInt() }, valueRange = 1f..180f)
                     }
                     val load =
                         rememberLauncherForActivityResult(OpenDocument()) { uri ->

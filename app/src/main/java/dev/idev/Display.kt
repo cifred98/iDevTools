@@ -120,8 +120,7 @@ fun ColumnScope.LiveDisplay(
     feed: ViewerFeed = remember(s.uid, s.transport) { ViewerFeed() },
     onPresented: () -> Unit = {},
 ) {
-    val window =
-        (androidx.compose.ui.platform.LocalContext.current as? android.app.Activity)?.window
+    val window = androidx.activity.compose.LocalActivity.current?.window
     DisposableEffect(window) {
         val flag = android.view.WindowManager.LayoutParams.FLAG_SECURE
         val wasProtected = (window?.attributes?.flags ?: 0) and flag != 0

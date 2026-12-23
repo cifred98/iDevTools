@@ -17,6 +17,12 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
+internal fun State.awaitRouteReconnect(): State =
+    if (task == "gps" && !paused) copy(resumeOnConnect = true) else this
+
+internal fun State.onAuthenticated(): State =
+    copy(paused = paused && !resumeOnConnect, resumeOnConnect = false)
+
 internal fun State.pauseRouteOnDisconnect(): State =
     if (task == "gps") copy(paused = true) else this
 
@@ -87,7 +93,8 @@ internal fun RoutePlaybackProgress(s: State, total: Int?) {
 internal fun RoutePlaybackButtons(s: State, togglePause: () -> Unit, stop: () -> Unit) {
     if (s.uid == null || s.paused) {
         Text(
-            if (s.uid == null) "Route paused. Reconnect your iPhone, then tap Resume."
+            if (s.uid == null && s.resumeOnConnect) "Route paused. Playback will resume when your iPhone reconnects."
+            else if (s.uid == null) "Route paused. Reconnect your iPhone, then tap Resume."
             else "Route paused at the last confirmed point.",
             Modifier.semantics { liveRegion = LiveRegionMode.Polite },
             color = MaterialTheme.colorScheme.onSurfaceVariant,

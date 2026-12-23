@@ -23,6 +23,9 @@ class PolicyTest {
         r.accepted()
         r.accepted()
         r.reconnect()
+        // Another disconnect before the replay is acknowledged must not rewind again.
+        r.reconnect()
+        assertEquals(2, r.next)
         assertEquals("b", r.current())
         r.accepted()
         assertEquals("c", r.current())

@@ -28,13 +28,16 @@ data class State(
     val recentLogs: List<String> = emptyList(),
     val image: ByteArray? = null,
     val file: File? = null,
+    val fileOwner: String? = null,
     val workspace: File? = null,
     val meter: BackupMeter? = null,
     val backupStatus: String = "",
     val reports: Map<String, Any> = emptyMap(),
     val elapsed: Int = 0,
     val routePosition: String? = null,
+    val fixedPosition: String? = null,
     val paused: Boolean = false,
+    val resumeOnConnect: Boolean = false,
     val reconnecting: Boolean = false,
     val canRetryPaired: Boolean = false,
     val info: String = "",
@@ -83,6 +86,7 @@ class Tools : Application(), dev.idev.studio.StudioHost {
     private var link: Link? = null
     private var candidate: Link? = null
     private var connecting = false
+    private var connectionEpoch = 0L
     private var pendingUsb = false
     private var operation = 0L
     private var ticket = 0L
@@ -90,6 +94,20 @@ class Tools : Application(), dev.idev.studio.StudioHost {
     private val backupRoot by lazy { File(noBackupFilesDir, "browse-session") }
     private var task: Job? = null
     private var route: Route? = null
+    private var simulatedPin: Pair<String, String>? = null
+    private var wifiService = false
+
+    private fun monitorWifi(enabled: Boolean) {
+        if (enabled == wifiService) return
+        wifiService = enabled
+        if (enabled) startForegroundService(Intent(this, Work::class.java))
+        else if (state.value.task.isEmpty()) stopService(Intent(this, Work::class.java))
+    }
+
+    private fun finishWork() {
+        if (wifiService) startService(Intent(this, Work::class.java))
+        else stopService(Intent(this, Work::class.java))
+    }
     private var background: Job? = null
     private var lastUid: String? = null
     private var idle = false
@@ -195,7 +213,6 @@ class Tools : Application(), dev.idev.studio.StudioHost {
 
     fun scan() {
         idle = false
-        cancelPairedRetry(clearTarget = false)
         val d = usb.deviceList.values.firstOrNull { it.vendorId == 1452 }
         if (d == null) {
             message("No Apple USB device found. Check the cable and unlock the iPhone.")
@@ -243,7 +260,8 @@ class Tools : Application(), dev.idev.studio.StudioHost {
 
     fun setDeviceIp(uid: String, ip: String?) {
         if (uid !in state.value.saved || (ip != null && !validDeviceIp(ip))) return
-        if (retryTarget?.uid == uid) cancelPairedRetry(clearTarget = true)
+        if (retryTarget is TrustedEndpoint.Wifi && retryTarget?.uid == uid)
+            cancelPairedRetry(clearTarget = true)
         prefs.edit().putString("ip.$uid", ip).apply()
         state.update {
             it.copy(customIps = if (ip == null) it.customIps - uid else it.customIps + (uid to ip))
@@ -251,11 +269,20 @@ class Tools : Application(), dev.idev.studio.StudioHost {
         if (ip != null && !(link?.uid == uid && link?.mux != null)) wifi(ip, uid)
     }
 
+    fun isConnectedTo(uid: String, address: String) =
+        link?.let { it.uid == uid && it.address == address } == true
+
     fun wifi(address: String, uid: String? = lastUid) {
         idle = false
+        if (uid != null && isConnectedTo(uid, address)) return
         cancelPairedRetry(clearTarget = false)
         if (connecting) {
             message("Connection in progress. Retry when it finishes.")
+            return
+        }
+        if (link == null && uid != null && uid == lastUid && uid in state.value.saved) {
+            retryTarget = TrustedEndpoint.Wifi(uid, address)
+            retryPaired()
             return
         }
         connect { Link(address = address).also { it.uid = uid.orEmpty() } }
@@ -264,15 +291,17 @@ class Tools : Application(), dev.idev.studio.StudioHost {
     private fun connect(make: () -> Link) {
         if (connecting || candidate != null) return
         connecting = true
+        val epoch = connectionEpoch
         scope.launch {
             var next: Link? = null
             try {
                 message("Identifying iPhone…")
                 val n = withContext(Dispatchers.IO) { make() }
                 next = n
+                if (epoch != connectionEpoch) return@launch
                 if (n.mux != null) n.identify()
                 else n.uid = n.uid.ifEmpty { lastUid ?: error("Pair this iPhone via USB first") }
-                android.util.Log.i("iDevTools", "Identity received")
+                if (epoch != connectionEpoch) return@launch
 
                 when (choose(lastUid, n.uid, n.mux != null, explicit = true)) {
                     Choice.IGNORE -> message("Select a paired iPhone from nearby devices.")
@@ -282,17 +311,13 @@ class Tools : Application(), dev.idev.studio.StudioHost {
                             it.copy(switchTo = it.saved[n.uid] ?: ("iPhone • " + n.uid.takeLast(4)))
                         }
                     }
-                    Choice.CONNECT -> activate(n)
+                    Choice.CONNECT -> activate(n, epoch)
                 }
             } catch (e: Exception) {
-                message("Connection failed • ${e.message}")
+                if (epoch == connectionEpoch) message("Connection failed • ${e.message}")
             } finally {
                 if (next !== link && next !== candidate) next?.close()
-                connecting = false
-                if (pendingUsb) {
-                    pendingUsb = false
-                    scan()
-                }
+                finishConnectionAttempt()
             }
         }
     }
@@ -301,6 +326,7 @@ class Tools : Application(), dev.idev.studio.StudioHost {
         candidate?.close()
         candidate = null
         state.update { it.copy(switchTo = null, status = "Kept current device") }
+        if (wifiService && link == null) retryPaired()
     }
 
     fun switch() {
@@ -309,30 +335,45 @@ class Tools : Application(), dev.idev.studio.StudioHost {
         candidate = null
         state.update { it.copy(switchTo = null) }
         stop()
+        connecting = true
+        val epoch = connectionEpoch
         scope.launch {
             try {
-                activate(n)
+                activate(n, epoch)
             } catch (e: Exception) {
-                n.close()
-                message("Switch failed • ${e.message}")
+                if (epoch == connectionEpoch) message("Switch failed • ${e.message}")
+            } finally {
+                if (n !== link) n.close()
+                finishConnectionAttempt()
             }
         }
     }
 
-    private suspend fun activate(n: Link) {
+    private fun finishConnectionAttempt() {
+        connecting = false
+        if (pendingUsb) {
+            pendingUsb = false
+            scan()
+        }
+        // A drop during USB setup or a failed switch must not strand the monitor.
+        if (wifiService && link == null && retryTarget is TrustedEndpoint.Wifi) retryPaired()
+    }
+
+    private suspend fun activate(n: Link, epoch: Long) {
         message(
             if (n.mux == null) "Checking saved pairing…"
             else "Unlock the iPhone and tap Trust if asked."
         )
         val info = n.authenticate(vault)
+        if (epoch != connectionEpoch) {
+            runCatching { n.call("reset") }
+            return
+        }
         installConnection(n, info, reconnected = false)
         if (n.mux != null)
             runCatching { n.call("wireless") }
                 .onFailure { message("USB connected • Wireless setup needs attention") }
-        if (link === n) {
-            if (prefs.getBoolean("clear." + n.uid, false)) clearLocation(n)
-            checkSetup()
-        }
+        if (link === n) checkSetup()
     }
 
     private fun installConnection(n: Link, info: JSONObject, reconnected: Boolean) {
@@ -340,11 +381,13 @@ class Tools : Application(), dev.idev.studio.StudioHost {
         android.util.Log.i("iDevTools", "Authenticated")
         touches.clear()
         val name = info.optString("DeviceName", "iPhone")
-        val reconnectStatus = if (prefs.getBoolean("clear." + n.uid, false))
-            "Reconnected to $name. Tap Reset in GPS to restore real location."
-        else "Reconnected to $name"
+        val reconnectStatus = "Reconnected to $name"
         vault.name(n.uid, name)
-        if (lastUid != null && lastUid != n.uid) closeWorkspace()
+        if (lastUid != null && lastUid != n.uid) {
+            clearResult()
+            simulatedPin = null
+            closeWorkspace()
+        }
         val old = link
         link = n
         old?.close()
@@ -352,9 +395,11 @@ class Tools : Application(), dev.idev.studio.StudioHost {
         lastUid = n.uid
         prefs.edit().putString("last", n.uid).apply()
         state.update {
-            it.copy(
+            val retained = it.retainOpenFile(n.uid)
+            retained.onAuthenticated().copy(
                 saved = vault.devices(),
                 uid = n.uid,
+                fixedPosition = null,
                 name = name,
                 transport = when {
                     n.mux != null -> "USB"
@@ -365,13 +410,37 @@ class Tools : Application(), dev.idev.studio.StudioHost {
                 reconnecting = false,
                 canRetryPaired = false,
                 info = display(info),
-                reports = mapOf("info" to info),
+                reports = retained.reports + ("info" to info),
                 recentLogs = emptyList(),
                 result = "",
                 image = null,
-                file = null,
                 busy = false,
             )
+        }
+        monitorWifi(n.mux == null)
+        if (prefs.getBoolean("clear." + n.uid, false)) {
+            clearLocation(n)
+        } else simulatedPin?.takeIf { it.first == n.uid && route == null }?.let { pin ->
+            scope.launch {
+                while (link === n && simulatedPin === pin && route == null) {
+                    try {
+                        n.call("gps", pin.second)
+                        if (link === n && simulatedPin === pin && route == null)
+                            state.update { it.copy(fixedPosition = pin.second) }
+                        break
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (e: Exception) {
+                        if (link !== n || simulatedPin !== pin) break
+                        if ((e as? LinkCallFailure)?.retryableTransport == true) {
+                            connectionLost(n, true)
+                            break
+                        }
+                        message("Waiting to restore simulated location • ${e.message}")
+                        delay(3000)
+                    }
+                }
+            }
         }
     }
 
@@ -403,14 +472,20 @@ class Tools : Application(), dev.idev.studio.StudioHost {
                 state.update {
                     it.copy(
                         setup = result,
-                        status = if (result == null) "Developer services ready" else "Partial setup",
+                        status = if (it.busy || it.status.startsWith("Restoration unconfirmed")) it.status
+                            else if (result == null) "Developer services ready" else "Partial setup",
                     )
                 }
         }
     }
 
     fun disconnect() {
+        connectionEpoch++
+        pendingUsb = false
         cancelPairedRetry(clearTarget = true)
+        if (candidate != null) cancelSwitch()
+        simulatedPin = null
+        state.update { it.copy(resumeOnConnect = false) }
         releaseConnection("Disconnected. Connect when you're ready.")
     }
 
@@ -420,14 +495,15 @@ class Tools : Application(), dev.idev.studio.StudioHost {
         retryTarget = if (attached.address.isNotEmpty())
             TrustedEndpoint.Wifi(attached.uid, attached.address)
         else attached.usbSerial?.let { TrustedEndpoint.Usb(attached.uid, it) }
+        state.update { it.awaitRouteReconnect() }
         releaseConnection(
             when {
+                retryTarget is TrustedEndpoint.Wifi -> "Waiting for your paired iPhone…"
                 !retry -> "Connection ended. Unlock your iPhone and reconnect."
-                retryTarget is TrustedEndpoint.Wifi -> "Wi-Fi disconnected. Tap Retry paired iPhone or connect USB."
                 else -> "Connection lost. Reconnect your iPhone."
             }
         )
-        if (retry && retryTarget is TrustedEndpoint.Usb) retryPaired()
+        if (retryTarget is TrustedEndpoint.Wifi || retry) retryPaired()
     }
 
     fun cancelPairedRetry() {
@@ -441,6 +517,7 @@ class Tools : Application(), dev.idev.studio.StudioHost {
         retryJob = null
         if (clearTarget) retryTarget = null
         old?.cancel()
+        if (link == null && (clearTarget || old != null)) monitorWifi(false)
         state.update { it.copy(reconnecting = false, canRetryPaired = link == null && retryTarget != null) }
     }
 
@@ -448,15 +525,41 @@ class Tools : Application(), dev.idev.studio.StudioHost {
         val target = retryTarget ?: return
         if (link != null || connecting || candidate != null || idle || retryJob != null ||
             lastUid != target.uid || target.uid !in state.value.saved) return
-        if (target is TrustedEndpoint.Wifi) {
-            // Wi-Fi session identity is not independently certificate-pinned. Require an explicit action.
-            wifi(target.address, target.uid)
-            return
-        }
-        check(target is TrustedEndpoint.Usb)
+        if (target is TrustedEndpoint.Wifi) monitorWifi(true)
         state.update { it.copy(reconnecting = true, status = "Reconnecting to your paired iPhone…") }
         val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
+                if (target is TrustedEndpoint.Wifi) {
+                    retryWifi(wait = { delay(it) }) {
+                        ensureActive()
+                        if (retryTarget != target || link != null || lastUid != target.uid)
+                            return@retryWifi true
+                        val probe = Link(address = target.address).also { it.uid = target.uid }
+                        try {
+                            // authenticate() requires an existing record on Wi-Fi. Native info
+                            // verifies the paired session and UniqueDeviceID before returning.
+                            val info = probe.authenticate(vault)
+                            ensureActive()
+                            if (retryTarget != target || link != null || lastUid != target.uid)
+                                return@retryWifi true
+                            installConnection(probe, info, reconnected = true)
+                            checkSetup()
+                            true
+                        } catch (cancel: CancellationException) {
+                            throw cancel
+                        } catch (e: Exception) {
+                            message("Waiting for your paired iPhone • ${e.message}")
+                            false
+                        } finally {
+                            if (probe !== link) {
+                                probe.close()
+                                withContext(NonCancellable) { runCatching { probe.call("reset") } }
+                            }
+                        }
+                    }
+                    return@launch
+                }
+                check(target is TrustedEndpoint.Usb)
                 val result = withTimeoutOrNull(75_000) {
                     retryTrusted(wait = { delay(it) }) { index, total ->
                         ensureActive()
@@ -513,25 +616,30 @@ class Tools : Application(), dev.idev.studio.StudioHost {
     }
 
     private fun releaseConnection(status: String) {
+        if (retryTarget !is TrustedEndpoint.Wifi) monitorWifi(false)
         if (state.value.task == "screen") stop()
         touches.clear()
         val old = link
         link = null
+        if (joystickLink === old && old != null) {
+            joystickLink = null
+            joystickTarget = null
+            simulatedPin?.takeIf { it.first == old.uid }?.let { draft.pin.value = Geo.parse(it.second) }
+        }
         old?.close()
         if (old != null) scope.launch { runCatching { old.call("reset") } }
         state.update {
-            it.pauseRouteOnDisconnect().copy(
+            it.retainOpenFile(null).pauseRouteOnDisconnect().copy(
                 uid = null,
+                fixedPosition = null,
                 transport = "",
                 busy = false,
                 status = status,
                 reconnecting = false,
                 canRetryPaired = retryTarget != null,
-                reports = emptyMap(),
                 recentLogs = emptyList(),
                 info = "",
                 image = null,
-                file = null,
                 result = "",
                 setup = null,
             )
@@ -541,6 +649,7 @@ class Tools : Application(), dev.idev.studio.StudioHost {
     fun forget(uid: String) {
         if (uid == lastUid) {
             closeWorkspace()
+            clearResult()
             stop()
             disconnect()
             lastUid = null
@@ -612,7 +721,7 @@ class Tools : Application(), dev.idev.studio.StudioHost {
     fun clearResult() {
         ticket++
         state.value.file?.delete()
-        state.update { it.copy(result = "", file = null, image = null) }
+        state.update { it.copy(result = "", file = null, fileOwner = null, image = null) }
     }
 
     // Panel reads belong to the visible screen. Keep cached results visible during refresh.
@@ -777,16 +886,67 @@ class Tools : Application(), dev.idev.studio.StudioHost {
                 if (active === link && current == operation) state.update { it.copy(busy = false) }
                 if (foreground && current == operation && state.value.task == "push") {
                     state.update { it.copy(task = "") }
-                    stopService(Intent(this@Tools, Work::class.java))
+                    finishWork()
                 }
             }
         }
+    }
+
+    private fun rememberPin(uid: String, point: String) {
+        simulatedPin = uid to point
+        state.update { it.copy(fixedPosition = point) }
+        if (prefs.contains("clear.$uid")) prefs.edit().remove("clear.$uid").apply()
+    }
+
+    private var joystickTarget: Geo? = null
+    private var joystickLink: Link? = null
+
+    // Integrate continuously on the UI clock. Keep at most one in-flight update
+    // and one latest position, including the final position after release.
+    fun steer(direction: androidx.compose.ui.geometry.Offset, seconds: Double): Boolean {
+        val active = link ?: return false
+        if (state.value.task.isNotEmpty() || (state.value.busy && joystickLink !== active)) return false
+        val point = draft.pin.value.advance(direction, draft.speed.intValue, seconds)
+        draft.pin.value = point
+        joystickTarget = point
+        if (joystickLink === active) return true
+        joystickLink = active
+        state.update { it.copy(busy = true, status = "Requesting location simulation…") }
+        scope.launch {
+            try {
+                while (link === active) {
+                    val target = joystickTarget ?: break
+                    joystickTarget = null
+                    active.call("gps", target.toString())
+                    if (link !== active) break
+                    rememberPin(active.uid, target.toString())
+                    delay(150)
+                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (e: Exception) {
+                if (link === active) {
+                    if ((e as? LinkCallFailure)?.retryableTransport == true) connectionLost(active, true)
+                    else message("Unable to simulate location • ${e.message}")
+                }
+            } finally {
+                if (joystickLink === active) {
+                    joystickLink = null
+                    joystickTarget = null
+                    if (link === active) state.update {
+                        it.copy(busy = false, status = if (it.status.startsWith("Requesting location")) "Simulated" else it.status)
+                    }
+                }
+            }
+        }
+        return true
     }
 
     fun command(cmd: String, arg: String = "", data: String = "") {
         val l = link ?: return message("Connect your iPhone first.")
         if (state.value.busy) return
         if (cmd == "clear") {
+            simulatedPin = null
             clearLocation(l)
             return
         }
@@ -813,6 +973,7 @@ class Tools : Application(), dev.idev.studio.StudioHost {
                     else arg
                 check(l === link)
                 val v = l.call(cmd, param, staging?.path ?: data)
+                if (cmd == "gps" && l === link) rememberPin(l.uid, arg)
                 if (l === link && current == operation && screenTicket == ticket) {
                     publish(cmd, v)
                     if (cmd == "push") {
@@ -823,13 +984,15 @@ class Tools : Application(), dev.idev.studio.StudioHost {
                 }
                 if (cmd == "install" && l === link) checkSetup()
             } catch (e: Exception) {
-                if (l === link) message("Unable to run $cmd • ${e.message}")
+                if (l === link && cmd == "gps" && l.mux == null &&
+                    (e as? LinkCallFailure)?.retryableTransport == true) connectionLost(l, true)
+                else if (l === link) message("Unable to run $cmd • ${e.message}")
             } finally {
                 if (l === link && current == operation) state.update { it.copy(busy = false) }
                 if (staging != null && state.value.file != staging) staging.delete()
                 if (transfer && state.value.task == cmd) {
                     state.update { it.copy(task = "") }
-                    stopService(Intent(this@Tools, Work::class.java))
+                    finishWork()
                 }
             }
         }
@@ -862,6 +1025,7 @@ class Tools : Application(), dev.idev.studio.StudioHost {
                         reports = old.reports + (cmd to v),
                         info = if (cmd == "info") display(v) else old.info,
                         file = if (cmd == "browse") null else old.file,
+                        fileOwner = if (cmd == "browse") null else old.fileOwner,
                     )
                 else old
             when (cmd) {
@@ -873,6 +1037,7 @@ class Tools : Application(), dev.idev.studio.StudioHost {
                 "pull" ->
                     s.copy(
                         file = File((v as JSONObject).getString("file")),
+                        fileOwner = s.uid,
                         status = "Ready to save",
                     )
                 "touch",
@@ -963,7 +1128,7 @@ class Tools : Application(), dev.idev.studio.StudioHost {
 
     suspend fun replaceDocument(path: String, original: File, updated: File) {
         val l = checkNotNull(link)
-        check(state.value.file === original && !state.value.busy &&
+        check(state.value.fileOwner == l.uid && state.value.file === original && !state.value.busy &&
             (state.value.reports["browse"] as? JSONObject)?.optString("path") == path) {
             "The open file changed. Reopen it before saving."
         }
@@ -1020,11 +1185,16 @@ class Tools : Application(), dev.idev.studio.StudioHost {
     fun loop(cmd: String, points: List<String> = emptyList()) {
         require(cmd in setOf("gps", "logs", "monitor"))
         val uid = link?.uid ?: return message("Connect your iPhone first.")
+        if (state.value.busy) return message("Wait for the current operation to finish.")
         if (task != null || state.value.task.isNotEmpty())
             return message("Stop the current task first.")
         val r = if (points.isNotEmpty()) Route(points) else null
+        if (r != null) simulatedPin = null
         route = r
-        state.update { it.copy(task = cmd, paused = false, elapsed = 0, routePosition = null) }
+        state.update {
+            it.copy(task = cmd, paused = false, elapsed = 0, routePosition = null,
+                fixedPosition = if (r != null) null else it.fixedPosition)
+        }
         startForegroundService(Intent(this, Work::class.java))
         task =
             scope.launch(start = CoroutineStart.LAZY) {
@@ -1048,10 +1218,29 @@ class Tools : Application(), dev.idev.studio.StudioHost {
                             try {
                                 l.call(cmd, arg)
                             } catch (e: Exception) {
-                                if (link !== l) continue else throw e
+                                ensureActive()
+                                if (link !== l) continue
+                                if (r == null) throw e
+                                if (l.mux != null && (e as? LinkCallFailure)?.retryableTransport != true)
+                                    throw e
+                                if (l.mux == null && (e as? LinkCallFailure)?.retryableTransport != true) {
+                                    // Lockdown may be available before the developer service wakes.
+                                    val reachable = runCatching { l.call("info") }.isSuccess
+                                    ensureActive()
+                                    if (l !== link) continue
+                                    if (reachable) {
+                                        message("Waiting for location simulation • ${e.message}")
+                                        delay(3000)
+                                        continue
+                                    }
+                                }
+                                connectionLost(l, retry = true)
+                                continue
                             }
                         ensureActive()
                         if (l !== link) continue
+                        if (r != null && prefs.contains("clear.$uid"))
+                            prefs.edit().remove("clear.$uid").apply()
                         r?.accepted()
                         if (r != null)
                             state.update { it.copy(routePosition = arg, elapsed = r.next - 1) }
@@ -1074,14 +1263,20 @@ class Tools : Application(), dev.idev.studio.StudioHost {
     private fun clearLocation(l: Link) {
         val key = "clear." + l.uid
         prefs.edit().putBoolean(key, true).apply()
+        val ownsBusy = !state.value.busy
+        state.update { it.copy(busy = true, fixedPosition = null, status = "Restoring real location…") }
         scope.launch {
             try {
                 val v = l.call("clear")
-                prefs.edit().remove(key).apply()
-                if (link === l) publish("clear", v)
+                if (link === l) {
+                    prefs.edit().remove(key).apply()
+                    publish("clear", v)
+                }
             } catch (e: Exception) {
                 if (link === l)
-                    message("Restoration unconfirmed. Reconnect or retry Restore real location.")
+                    message("Restoration unconfirmed. Reconnect or tap Reset in GPS.")
+            } finally {
+                if (link === l && ownsBusy) state.update { it.copy(busy = false) }
             }
         }
     }
@@ -1185,7 +1380,7 @@ class Tools : Application(), dev.idev.studio.StudioHost {
                     cancellation = null
                     task = null
                     state.update { it.copy(task = "", meter = null) }
-                    stopService(Intent(this@Tools, Work::class.java))
+                    finishWork()
                 }
             }
         task?.start()
@@ -1215,8 +1410,8 @@ class Tools : Application(), dev.idev.studio.StudioHost {
         val old = task
         task = null
         old?.cancel()
-        stopService(Intent(this, Work::class.java))
-        state.update { it.copy(task = "") }
+        state.update { it.copy(task = "", resumeOnConnect = false) }
+        finishWork()
         if (clear) {
             val active = link
             if (active == null) {
@@ -1237,7 +1432,7 @@ class Tools : Application(), dev.idev.studio.StudioHost {
             scope.launch {
                 while (isActive) {
                     delay(state.value.idle * 60000L)
-                    if (task == null && !state.value.busy) {
+                    if (!wifiService && task == null && !state.value.busy) {
                         idle = true
                         disconnect()
                         message("Idle. Tap Connect to resume.")
@@ -1254,7 +1449,9 @@ class Work : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val tools = application as Tools
         if (intent?.action == "stop") {
-            tools.stop()
+            if (tools.state.value.task.isNotEmpty()) tools.stop()
+            else if (tools.state.value.reconnecting) tools.cancelPairedRetry()
+            else tools.disconnect()
             return START_NOT_STICKY
         }
         val channel = "connected"
@@ -1272,7 +1469,7 @@ class Work : Service() {
             17,
             Notification.Builder(this, channel)
                 .setSmallIcon(android.R.drawable.stat_notify_sync)
-                .setContentTitle("iDevTools · " + tools.state.value.task)
+                .setContentTitle("iDevTools · " + tools.state.value.task.ifEmpty { "Wi-Fi monitoring" })
                 .setContentText(tools.state.value.name)
                 .setOngoing(true)
                 .addAction(Notification.Action.Builder(null, "Stop", stop).build())

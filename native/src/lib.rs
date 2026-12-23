@@ -1,6 +1,7 @@
 mod archive;
 mod backup;
 mod discovery;
+mod location;
 mod transfer;
 mod video;
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
@@ -8,7 +9,7 @@ use idevice::{
     core_device::hid::*,
     diagnostics_relay::DiagnosticsRelayClient as Diagnostics,
     dvt::{
-        device_info::DeviceInfoClient, location_simulation::LocationSimulationClient,
+        device_info::DeviceInfoClient,
         process_control::ProcessControlClient, remote_server::RemoteServerClient,
         screenshot::ScreenshotClient, sysmontap::*,
     },
@@ -86,6 +87,7 @@ struct Tunnel {
     handle: idevice::tcp::handle::AdapterHandle,
     rsd: idevice::rsd::RsdHandshake,
     dvt: Option<Server>,
+    location: Option<location::Session>,
     touch: Option<UniversalHidServiceClient<Box<dyn ReadWrite>>>,
 }
 static HEARTBEAT: Mutex<Option<(String, tokio::task::JoinHandle<()>)>> = Mutex::const_new(None);
@@ -128,6 +130,7 @@ async fn tunnel(h: &Host) -> ResultBox<Tunnel> {
         handle,
         rsd,
         dvt: None,
+        location: None,
         touch: None,
     })
 }
@@ -143,6 +146,7 @@ async fn developer(h: &Host, id: &str, cmd: &str, arg: &str) -> ResultBox<Value>
         handle,
         rsd,
         dvt,
+        location,
         touch,
         ..
     } = &mut guard.as_mut().unwrap().1;
@@ -228,26 +232,31 @@ async fn developer(h: &Host, id: &str, cmd: &str, arg: &str) -> ResultBox<Value>
         }
         _ => (),
     }
+    if matches!(cmd, "gps" | "clear") {
+        let point = if cmd == "gps" {
+            let [lat, lon]: [f64; 2] = serde_json::from_str(arg)?;
+            if lat.abs() > 90. || lon.abs() > 180. {
+                return Err("Invalid coordinates".into());
+            }
+            Some([lat, lon])
+        } else {
+            None
+        };
+        if location.is_none() {
+            *location = Some(location::Session::open(Server::connect_rsd(handle, rsd).await?).await?);
+        }
+        let result = location.as_ref().unwrap().send(point).await;
+        if result.is_err() || point.is_none() {
+            *location = None;
+        }
+        result?;
+        return Ok(if point.is_some() { json!("Simulated") } else { json!("Real location restored") });
+    }
     if dvt.is_none() {
         *dvt = Some(Server::connect_rsd(handle, rsd).await?)
     }
     let server = dvt.as_mut().unwrap();
     Ok(match cmd {
-        "gps" => {
-            let [lat, lon]: [f64; 2] = serde_json::from_str(arg)?;
-            if lat.abs() > 90. || lon.abs() > 180. {
-                return Err("Invalid coordinates".into());
-            }
-            LocationSimulationClient::new(server)
-                .await?
-                .set(lat, lon)
-                .await?;
-            json!("Simulated")
-        }
-        "clear" => {
-            LocationSimulationClient::new(server).await?.clear().await?;
-            json!("Real location restored")
-        }
         "screen" => {
             json!({"image":B64.encode(ScreenshotClient::new(server).await?.take_screenshot().await?)})
         }

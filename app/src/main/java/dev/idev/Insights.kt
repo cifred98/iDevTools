@@ -15,7 +15,8 @@ import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.*
 import org.json.*
@@ -543,7 +544,8 @@ fun Directory(items: JSONArray, kind: String, open: (String, String) -> Unit) {
     if (rows.isEmpty()) return
     // Directory lives inside a vertically scrolling tool panel, so bound the
     // nested viewport while letting short lists take only the height they need.
-    val maxHeight = (LocalConfiguration.current.screenHeightDp / 2).coerceIn(144, 480).dp
+    val height = LocalWindowInfo.current.containerSize.height
+    val maxHeight = with(LocalDensity.current) { (height / 2).toDp().coerceIn(144.dp, 480.dp) }
     LazyColumn(Modifier.fillMaxWidth().heightIn(max = maxHeight), state = listState) {
         itemsIndexed(rows, key = { index, _ -> rowKeys[index] }) { _, v ->
             val obj = v as? JSONObject

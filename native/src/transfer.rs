@@ -48,7 +48,11 @@ pub async fn transfer(afc: &mut AfcClient, cmd: &str, path: &str, data: &str) ->
         return Ok(json!({"file":data}));
     }
     let temp = if cmd == "replace" {
-        format!("{path}.{}.tmp", uuid::Uuid::new_v4())
+        format!(
+            "{}/idev-{}.tmp",
+            path.rsplit_once('/').ok_or("Missing parent")?.0,
+            uuid::Uuid::new_v4()
+        )
     } else {
         format!(
             "{}/idev-{}.bin",
@@ -72,6 +76,7 @@ pub async fn transfer(afc: &mut AfcClient, cmd: &str, path: &str, data: &str) ->
         false
     };
     if let Some(ref old) = original {
+        check_folder(afc, checked_parent(path)?).await?;
         copy_or_compare(afc, path, old, true).await.map_err(|_| {
             "Original is missing, inaccessible or changed on iPhone. No replacement made."
         })?;
