@@ -20,7 +20,7 @@ and export guidance for the signed state with no iPhone paired. With
 TalkBack, check that the step is a heading and status changes are announced.
 No installation or account activity is needed for this smoke check.
 
-## App Store handoff
+## App Store downloads and listing links
 
 ```sh
 kotlinc studio/src/main/java/dev/idev/studio/AppStoreLink.kt \
@@ -28,12 +28,14 @@ kotlinc studio/src/main/java/dev/idev/studio/AppStoreLink.kt \
 java -jar /tmp/studio-store-check.jar
 ```
 
-Android smoke check: in Developer Studio, choose App Store. Confirm Browse
-opens Apple's catalog. Paste a direct Apple listing and confirm Preview opens
+In Developer Studio, open App Store and check that Encrypted IPAs opens
+by default without an imported SDK. Confirm that the download sign-in form
+is visible. Switch to Listing links and back to verify both views.
+
+In Listing links, confirm Browse opens Apple's catalog. Paste a direct Apple listing and confirm Preview opens
 the listing and Share offers the Android share sheet. Paste a lookalike domain
-and confirm both actions are disabled and the field explains the error. The
-handoff shares a link only; complete any download on the iPhone in Apple's App
-Store. This screen does not use an Apple account or transfer app packages.
+and confirm both actions are disabled and the field explains the error. Listing
+links can be shared without signing in to Studio.
 
 ## Source editor display
 

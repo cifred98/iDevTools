@@ -6,7 +6,7 @@ If you used the old standalone Studio, export any edited Swift files and IPAs yo
 
 ## Download an App Store IPA
 
-Open **Developer Studio → Store**. No Xcode archive or connected iPhone is required. Sign in with the Apple Account that owns the app. If prompted, enter the current six-digit verification code. The first sign-in may fetch substantial runtime data from Apple. Use Wi-Fi and keep Studio open.
+Open **Developer Studio → App Store → Encrypted IPAs**. For catalog browsing and sharing, choose **Listing links**. No Xcode archive or connected iPhone is required. Sign in with the Apple Account that owns the app. If prompted, enter the current six-digit verification code. The first sign-in may fetch substantial runtime data from Apple. Use Wi-Fi and keep Studio open.
 
 Choose **My apps** to browse the account library or **Search** for an iPhone app. Choose **Get free IPA** or **Download IPA**, then **Save IPA to Files** and select an Android destination. For an unlicensed app, Studio checks for an explicit zero price, requests the free license using the active Store account and retries once. Paid apps require an existing license. Review new agreements in Apple’s App Store if prompted. Studio never accepts them automatically. The original Apple protection remains intact. These files can contain account information. Keep them private.
 

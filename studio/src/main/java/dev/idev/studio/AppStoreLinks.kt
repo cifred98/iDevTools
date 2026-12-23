@@ -42,7 +42,7 @@ internal fun Editor.AppStoreLinks() {
             Modifier.semantics { heading() },
             style = MaterialTheme.typography.headlineSmall,
         )
-        Text("Browse Apple’s catalog, or share a listing with your iPhone. On the iPhone, open the link and tap Get or the price in the App Store. Only Apple handles downloads and purchases.")
+        Text("Browse Apple’s catalog, or share a listing with your iPhone. On the iPhone, open the link and tap Get or the price in the App Store.")
         OutlinedButton({ open(IPHONE_APP_CATALOG) }, Modifier.fillMaxWidth()) {
             Text("Browse Apple’s iPhone catalog")
         }

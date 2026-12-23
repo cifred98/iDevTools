@@ -227,11 +227,11 @@ fun Editor.StorePanel(s: Studio) {
         Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 20.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Text("App Store downloads", style = MaterialTheme.typography.headlineSmall)
+        Text("Download encrypted IPAs", style = MaterialTheme.typography.headlineSmall)
         if (store.working) TextButton({ store.close() }) { Text("Cancel and end session") }
         if (!store.authenticated) {
             Text(
-                "Choose the account that owns your apps. The Store session is separate from signing. First sign-in can require a large runtime download."
+                "Sign in with the Apple Account that owns your apps. Downloads keep Apple’s protection. This session is separate from signing. First sign-in may require a large runtime download."
             )
             if (store.needsCode) {
                 Text("Verifying ${store.account}")

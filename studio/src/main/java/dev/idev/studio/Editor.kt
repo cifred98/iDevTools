@@ -155,7 +155,17 @@ class Editor : ComponentActivity() {
                     if (showLog) TextButton({ diagnostics = true }) { Text("Build log") }
                 }
             when (tab) {
-                3 -> AppStoreLinks()
+                3 -> {
+                    var links by rememberSaveable { mutableStateOf(false) }
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FilterChip(!links, { links = false }, { Text("Encrypted IPAs") })
+                        FilterChip(links, { links = true }, { Text("Listing links") })
+                    }
+                    if (links) AppStoreLinks() else StorePanel(s)
+                }
                 0 -> {
                     ProjectToolbar(
                         s,
