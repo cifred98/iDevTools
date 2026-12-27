@@ -301,7 +301,7 @@ fun ColumnScope.LocationPanel(
                     }
             }
             if (active) {
-                RoutePlaybackProgress(s, plan?.lastIndex)
+                RoutePlaybackProgress(s, s.routeLegTotal)
             } else {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (routing) {
@@ -322,6 +322,9 @@ fun ColumnScope.LocationPanel(
                     }
                 }
                 if (error && needsStreet) TextButton({ retry++ }) { Text("Retry road routing") }
+                if (routing && plan != null && plan.distance > 0) {
+                    Text("Repeats back and forth until you stop the route.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                }
             }
             if (active) RoutePlaybackButtons(s, t::toggleRoutePause, t::stop)
             else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

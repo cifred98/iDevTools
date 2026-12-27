@@ -14,6 +14,9 @@ fun choose(active: String?, candidate: String, usb: Boolean, explicit: Boolean):
         else -> Choice.IGNORE
     }
 
+/** Repeat an immutable route in both directions. Indices advance only after an
+ * acknowledged update; a reconnect replays the last acknowledged point without
+ * consuming a step or changing direction. Journey can be a lazy list. */
 class Route(val points: List<String>) {
     init {
         require(points.isNotEmpty())
@@ -22,20 +25,38 @@ class Route(val points: List<String>) {
     var next = 0
         private set
 
+    var returning = false
+        private set
+
     var stopped = false
         private set
 
+    private var lastConfirmed = -1
     private var replay = false
 
-    fun current() = if (stopped) null else points.getOrNull(if (replay) next - 1 else next)
+    /** Seconds elapsed in the current leg, not the lifetime of the loop. */
+    val legElapsed: Int
+        get() = if (lastConfirmed < 0) 0 else if (returning) points.lastIndex - lastConfirmed else lastConfirmed
+
+    fun current() = if (stopped) null else points.getOrNull(if (replay) lastConfirmed else next)
 
     fun accepted() {
-        if (current() == null) return
-        if (replay) replay = false else next++
+        if (stopped) return
+        if (replay) {
+            replay = false
+            return
+        }
+        lastConfirmed = next
+        if (points.size == 1) return
+        when (next) {
+            points.lastIndex -> returning = true
+            0 -> returning = false
+        }
+        next += if (returning) -1 else 1
     }
 
     fun reconnect() {
-        if (!stopped && next > 0) replay = true
+        if (!stopped && lastConfirmed >= 0) replay = true
     }
 
     fun stop() {

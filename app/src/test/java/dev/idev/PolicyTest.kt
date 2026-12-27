@@ -30,7 +30,9 @@ class PolicyTest {
         r.accepted()
         assertEquals("c", r.current())
         r.accepted()
-        assertNull(r.current())
+        assertEquals("b", r.current())
+        assertTrue(r.returning)
+        assertEquals(0, r.legElapsed)
     }
 
     @Test

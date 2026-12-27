@@ -70,9 +70,10 @@ internal fun RoutePlaybackProgress(s: State, total: Int?) {
         return
     }
 
+    val direction = if (s.routeReturning) "Return" else "Outbound"
     val description = buildString {
         if (s.paused) append("Paused. ")
-        append("${progress.percent} percent complete. Estimated time remaining: ${spokenDuration(progress.remaining)}.")
+        append("$direction leg. ${progress.percent} percent complete. Estimated time to turnaround: ${spokenDuration(progress.remaining)}.")
     }
     LinearProgressIndicator(
         progress = { progress.fraction },
@@ -83,7 +84,7 @@ internal fun RoutePlaybackProgress(s: State, total: Int?) {
         color = Mint,
     )
     Text(
-        "${progress.percent}% complete · ${travelTime(progress.remaining)} remaining",
+        "$direction · ${progress.percent}% of leg · ${travelTime(progress.remaining)} to turnaround",
         Modifier.clearAndSetSemantics {},
         color = Muted,
     )

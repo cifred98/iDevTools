@@ -45,6 +45,8 @@ data class State(
     val connectionDiagnostic: ConnectionDiagnostic? = null,
     val developerDiagnostic: ConnectionDiagnostic? = null,
     val connectionNetwork: String? = null,
+    val routeReturning: Boolean = false,
+    val routeLegTotal: Int? = null,
 )
 
 fun display(v: Any): String =
@@ -1262,6 +1264,7 @@ class Tools : Application(), dev.idev.studio.StudioHost {
         route = r
         state.update {
             it.copy(task = cmd, paused = false, elapsed = 0, routePosition = null,
+                routeReturning = false, routeLegTotal = r?.points?.lastIndex,
                 fixedPosition = if (r != null) null else it.fixedPosition)
         }
         startForegroundService(Intent(this, Work::class.java))
@@ -1312,7 +1315,7 @@ class Tools : Application(), dev.idev.studio.StudioHost {
                             prefs.edit().remove("clear.$uid").apply()
                         r?.accepted()
                         if (r != null)
-                            state.update { it.copy(routePosition = arg, elapsed = r.next - 1) }
+                            state.update { it.copy(routePosition = arg, elapsed = r.legElapsed, routeReturning = r.returning) }
                         publish(cmd, v)
                         delay(
                             if (r == null) 1000L
@@ -1479,7 +1482,7 @@ class Tools : Application(), dev.idev.studio.StudioHost {
         val old = task
         task = null
         old?.cancel()
-        state.update { it.copy(task = "", resumeOnConnect = false) }
+        state.update { it.copy(task = "", resumeOnConnect = false, routeReturning = false, routeLegTotal = null) }
         finishWork()
         if (clear) {
             val active = link
