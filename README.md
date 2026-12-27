@@ -30,6 +30,8 @@ The existing USB and legacy wireless paths still authenticate a saved pairing an
 
 Direct modern RemotePairing is deliberately shown as unavailable: the pinned dependency's mutual device authentication has not been verified to the standard required for this app. A future implementation needs a distinct, explicitly approved enrollment and durable peer verification, with capability checks for the services actually offered by the device. It is not a drop-in replacement for older Lockdown services such as backup, AFC and diagnostics. Do not infer full compatibility from an iOS version or from a reachable VPN IP.
 
+See the [RemotePairing readiness and capability matrix](docs/remote-pairing-readiness.md) for the remaining enrollment and peer-authentication requirements.
+
 The dashboard shows the last basic connection and developer-service stages separately, including the selected endpoint, actual local socket address when available, current Android default-network transport and advertised matching route, elapsed time, and the heartbeat state. No pairing records, credentials, or protocol payloads are added to these diagnostics. Initial TCP refusal, timeout, reset and trust/TLS failures are shown distinctly. A completed basic information request can coexist with an unavailable dynamic heartbeat or developer service. This does not claim that a physically untested VPN path is supported.
 
 After an unexpected disconnect, active GPS routes resume at the last confirmed point on the same iPhone. Time offline does not advance the route. Manually paused routes stay paused. Single-pin simulation restores the last confirmed position. Use **Stop route** or **Reset** to end simulation.
