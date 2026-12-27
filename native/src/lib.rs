@@ -28,12 +28,72 @@ use std::{
     future::Future,
     os::fd::FromRawFd,
     pin::Pin,
-    sync::{Arc, OnceLock},
-    time::Duration,
+    sync::{atomic::{AtomicU8, Ordering}, Arc, Mutex as StdMutex, OnceLock},
+    time::{Duration, Instant},
 };
 use tokio::{sync::Mutex, time::timeout};
 type ResultBox<T> = Result<T, Box<dyn std::error::Error>>;
 type Pending<T> = Pin<Box<dyn Future<Output = Result<T, IdeviceError>> + Send>>;
+
+#[derive(Debug)]
+struct IdentityMismatch;
+impl std::fmt::Display for IdentityMismatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Different iPhone detected")
+    }
+}
+impl std::error::Error for IdentityMismatch {}
+
+// Per-command diagnostics: transport metadata only, never protocol payloads or pairing data.
+#[derive(Clone)]
+struct ConnectionTrace {
+    started: Instant,
+    data: Arc<StdMutex<TraceData>>,
+}
+struct TraceData {
+    stage: &'static str,
+    endpoint: Option<String>,
+    local_endpoint: Option<String>,
+    heartbeat: &'static str,
+}
+impl ConnectionTrace {
+    fn new() -> Self {
+        Self {
+            started: Instant::now(),
+            data: Arc::new(StdMutex::new(TraceData {
+                stage: "request", endpoint: None, local_endpoint: None,
+                heartbeat: "not-checked",
+            })),
+        }
+    }
+    fn stage(&self, stage: &'static str) {
+        self.data.lock().unwrap_or_else(|e| e.into_inner()).stage = stage;
+    }
+    fn connecting(&self, address: &str, port: u16) {
+        let mut d = self.data.lock().unwrap_or_else(|e| e.into_inner());
+        d.stage = if address.is_empty() { "usb-connect" }
+            else if port == LockdownClient::LOCKDOWND_PORT { "lockdown-tcp-connect" }
+            else { "service-tcp-connect" };
+        d.endpoint = Some(if address.is_empty() { format!("USB service {port}") }
+                          else { format!("{address}:{port}") });
+        d.local_endpoint = None;
+    }
+    fn connected(&self, local: Option<String>, port: u16) {
+        let mut d = self.data.lock().unwrap_or_else(|e| e.into_inner());
+        d.local_endpoint = local;
+        d.stage = if port == LockdownClient::LOCKDOWND_PORT { "lockdown-session" }
+                  else { "service-handshake" };
+    }
+    fn heartbeat(&self, status: &'static str) {
+        self.data.lock().unwrap_or_else(|e| e.into_inner()).heartbeat = status;
+    }
+    fn snapshot(&self, outcome: &'static str) -> Value {
+        let d = self.data.lock().unwrap_or_else(|e| e.into_inner());
+        json!({"stage":d.stage, "endpoint":d.endpoint, "localEndpoint":d.local_endpoint,
+            "heartbeat":d.heartbeat, "outcome":outcome,
+            "elapsedMs":self.started.elapsed().as_millis() as u64})
+    }
+}
 
 #[derive(Clone)]
 struct Host {
@@ -41,6 +101,7 @@ struct Host {
     link: GlobalRef,
     address: String,
     record: Vec<u8>,
+    trace: ConnectionTrace,
 }
 impl std::fmt::Debug for Host {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
@@ -54,6 +115,7 @@ impl IdeviceProvider for Host {
     fn connect(&self, port: u16) -> Pending<Idevice> {
         let h = self.clone();
         Box::pin(async move {
+            h.trace.connecting(&h.address, port);
             let stream: Box<dyn ReadWrite> = if h.address.is_empty() {
                 let fd = {
                     let mut e =
@@ -69,9 +131,13 @@ impl IdeviceProvider for Host {
                 // Android detaches ownership of exactly one endpoint for this call.
                 let s = unsafe { std::os::unix::net::UnixStream::from_raw_fd(fd) };
                 s.set_nonblocking(true)?;
-                Box::new(tokio::net::UnixStream::from_std(s)?)
+                let stream = tokio::net::UnixStream::from_std(s)?;
+                h.trace.connected(None, port);
+                Box::new(stream)
             } else {
-                Box::new(tokio::net::TcpStream::connect((h.address.as_str(), port)).await?)
+                let stream = tokio::net::TcpStream::connect((h.address.as_str(), port)).await?;
+                h.trace.connected(stream.local_addr().ok().map(|a| a.to_string()), port);
+                Box::new(stream)
             };
             Ok(Idevice::new(stream, "iDevTools"))
         })
@@ -90,39 +156,52 @@ struct Tunnel {
     location: Option<location::Session>,
     touch: Option<UniversalHidServiceClient<Box<dyn ReadWrite>>>,
 }
-static HEARTBEAT: Mutex<Option<(String, tokio::task::JoinHandle<()>)>> = Mutex::const_new(None);
+// Keep the heartbeat state separate from basic Lockdown authentication. A
+// started socket does not mean the phone has acknowledged a heartbeat yet.
+struct Heartbeat {
+    id: String,
+    job: tokio::task::JoinHandle<()>,
+    health: Arc<AtomicU8>,
+}
+static HEARTBEAT: Mutex<Option<Heartbeat>> = Mutex::const_new(None);
 
-async fn keep_alive(h: &Host, id: &str) -> ResultBox<()> {
+async fn keep_alive(h: &Host, id: &str) -> ResultBox<&'static str> {
     let mut slot = HEARTBEAT.lock().await;
-    if slot
-        .as_ref()
-        .is_some_and(|(active, job)| active == id && !job.is_finished())
-    {
-        return Ok(());
+    if let Some(active) = slot.as_ref() {
+        if active.id == id && !active.job.is_finished() {
+            return Ok(if active.health.load(Ordering::Acquire) == 1 { "responding" } else { "waiting" });
+        }
     }
-    if let Some((_, job)) = slot.take() {
-        job.abort()
+    let was_same = slot.as_ref().is_some_and(|active| active.id == id);
+    if let Some(old) = slot.take() {
+        old.job.abort();
     }
     let mut client = idevice::heartbeat::HeartbeatClient::connect(h).await?;
-    let task = tokio::spawn(async move {
+    let health = Arc::new(AtomicU8::new(0));
+    let state = health.clone();
+    let job = tokio::spawn(async move {
         let mut seconds = 30;
         while let Ok(interval) = client.get_marco(seconds).await {
-            if client.send_polo().await.is_err() {
-                break;
-            }
+            if client.send_polo().await.is_err() { break; }
+            state.store(1, Ordering::Release);
             seconds = interval.clamp(5, 120) + 5;
         }
+        state.store(2, Ordering::Release);
     });
-    *slot = Some((id.into(), task));
-    Ok(())
+    *slot = Some(Heartbeat { id: id.into(), job, health });
+    Ok(if was_same { "restarting" } else { "waiting" })
 }
 
 static LINK: Mutex<Option<(String, Tunnel)>> = Mutex::const_new(None);
 async fn tunnel(h: &Host) -> ResultBox<Tunnel> {
+    h.trace.stage("coredevice-start");
     let proxy = idevice::core_device_proxy::CoreDeviceProxy::connect(h).await?;
+    h.trace.stage("coredevice-tunnel");
     let port = proxy.tunnel_info().server_rsd_port;
     let mut handle = proxy.create_software_tunnel()?.to_async_handle();
+    h.trace.stage("rsd-connect");
     let mut directory = handle.connect(port).await?;
+    h.trace.stage("rsd-handshake");
     let host = uuid::Uuid::parse_str(&h.get_pairing_file().await?.host_id)?;
     let rsd = discovery::discover(&mut directory, host).await?;
     Ok(Tunnel {
@@ -152,6 +231,7 @@ async fn developer(h: &Host, id: &str, cmd: &str, arg: &str) -> ResultBox<Value>
     } = &mut guard.as_mut().unwrap().1;
     match cmd {
         "services" => {
+            h.trace.stage("rsd-service-list");
             let mut names: Vec<_> = rsd.services.keys().collect();
             names.sort();
             return Ok(json!(names));
@@ -459,10 +539,8 @@ async fn run(h: &Host, req: &Value) -> ResultBox<Value> {
     }
     if cmd == "reset" {
         let mut heartbeat = HEARTBEAT.lock().await;
-        if heartbeat.as_ref().is_some_and(|(active, _)| active == id) {
-            if let Some((_, job)) = heartbeat.take() {
-                job.abort()
-            }
+        if heartbeat.as_ref().is_some_and(|active| active.id == id) {
+            if let Some(old) = heartbeat.take() { old.job.abort(); }
         }
         let mut current = LINK.lock().await;
         if current.as_ref().is_some_and(|(active, _)| active == id) {
@@ -480,15 +558,17 @@ async fn run(h: &Host, req: &Value) -> ResultBox<Value> {
             if cmd == "pair" || cmd == "identify" {
                 return Err("Use USB for initial pairing".into());
             }
+            h.trace.stage("lockdown-session");
             l.start_session(&h.get_pairing_file().await?).await?;
         }
+        h.trace.stage("device-identity");
         let uid = l.get_value(Some("UniqueDeviceID"), None).await?;
         let uid = uid.as_string().ok_or("Unlock iPhone to identify it")?;
         if cmd == "identify" {
             return Ok(json!({"uid":uid}));
         }
         if req["uid"].as_str() != Some(uid) {
-            return Err("Different iPhone detected".into());
+            return Err(Box::new(IdentityMismatch));
         }
         if cmd == "pair" {
             if !h.address.is_empty() {
@@ -499,9 +579,11 @@ async fn run(h: &Host, req: &Value) -> ResultBox<Value> {
             return Ok(json!({"record":B64.encode(pair.serialize()?)}));
         }
         if h.address.is_empty() {
+            h.trace.stage("lockdown-session");
             l.start_session(&h.get_pairing_file().await?).await?;
         }
         if cmd == "wireless" {
+            h.trace.stage("wireless-setup");
             l.set_value(
                 "EnableWifiConnections",
                 true.into(),
@@ -510,10 +592,8 @@ async fn run(h: &Host, req: &Value) -> ResultBox<Value> {
             .await?;
             return Ok(json!("Wireless connections enabled"));
         }
+        h.trace.stage("device-info");
         let info = l.get_value(None, None).await?;
-        if cmd == "info" && !h.address.is_empty() {
-            let _ = keep_alive(h, id).await;
-        }
         let mut out = json!({});
         for key in [
             "DeviceName",
@@ -551,6 +631,17 @@ async fn run(h: &Host, req: &Value) -> ResultBox<Value> {
                     out[key] = json!(x)
                 }
             }
+        }
+        // Basic information succeeded even if the separate dynamic heartbeat
+        // service is inaccessible. Preserve that distinction in the connection UI.
+        if cmd == "info" && !h.address.is_empty() {
+            h.trace.stage("heartbeat");
+            let status = match timeout(Duration::from_secs(8), keep_alive(h, id)).await {
+                Ok(Ok(status)) => status,
+                Ok(Err(_)) => "unavailable",
+                Err(_) => "timed-out",
+            };
+            h.trace.heartbeat(status);
         }
         return Ok(out);
     }
@@ -747,10 +838,36 @@ fn retryable_transport(e: &(dyn std::error::Error + 'static)) -> bool {
                     | ErrorKind::NotConnected
                     | ErrorKind::TimedOut
                     | ErrorKind::UnexpectedEof
+                    | ErrorKind::NetworkUnreachable
+                    | ErrorKind::HostUnreachable
             ),
             Some(IdeviceError::Timeout | IdeviceError::NoEstablishedConnection | IdeviceError::DeviceNotFound) => true,
             _ => false,
         }
+}
+
+fn diagnostic_outcome(e: &(dyn std::error::Error + 'static)) -> &'static str {
+    use std::io::ErrorKind;
+    if e.is::<tokio::time::error::Elapsed>() { return "timeout"; }
+    if e.is::<IdentityMismatch>() { return "different-device"; }
+    match e.downcast_ref::<IdeviceError>() {
+        Some(IdeviceError::Socket(io)) => match io.kind() {
+            ErrorKind::ConnectionRefused => "refused",
+            ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted => "reset",
+            ErrorKind::NetworkUnreachable | ErrorKind::HostUnreachable => "no-route",
+            ErrorKind::PermissionDenied => "permission-denied",
+            ErrorKind::TimedOut => "timeout",
+            ErrorKind::BrokenPipe | ErrorKind::NotConnected | ErrorKind::UnexpectedEof => "closed",
+            _ => "socket-error",
+        },
+        Some(IdeviceError::Timeout) => "timeout",
+        Some(IdeviceError::InvalidHostID | IdeviceError::UserDeniedPairing | IdeviceError::GetProhibited) => "trust-rejected",
+        Some(IdeviceError::DeviceLocked | IdeviceError::PasswordProtected | IdeviceError::PairingDialogResponsePending) => "device-locked-or-consent",
+        Some(IdeviceError::Rustls(_) | IdeviceError::TlsBuilderFailed(_)) => "tls-failed",
+        Some(IdeviceError::NoEstablishedConnection | IdeviceError::DeviceNotFound) => "not-connected",
+        Some(IdeviceError::ServiceNotFound | IdeviceError::DeveloperModeNotEnabled | IdeviceError::ImageNotMounted) => "service-unavailable",
+        _ => "protocol-error",
+    }
 }
 
 #[cfg(test)]
@@ -766,6 +883,31 @@ mod reconnect_tests {
         assert!(!retryable_transport(&IdeviceError::DeviceLocked));
         assert!(!retryable_transport(&IdeviceError::PasswordProtected));
         assert!(!retryable_transport(&IdeviceError::InvalidHostID));
+        assert!(retryable_transport(&IdeviceError::Socket(ErrorKind::NetworkUnreachable.into())));
+        assert!(retryable_transport(&IdeviceError::Socket(ErrorKind::HostUnreachable.into())));
+        assert!(!retryable_transport(&IdeviceError::Socket(ErrorKind::PermissionDenied.into())));
+        assert!(!retryable_transport(&IdentityMismatch));
+        assert_eq!(diagnostic_outcome(&IdentityMismatch), "different-device");
+    }
+
+    #[test]
+    fn endpoint_trace_distinguishes_the_failed_stage_without_secrets() {
+        let trace = ConnectionTrace::new();
+        trace.connecting("192.0.2.2", LockdownClient::LOCKDOWND_PORT);
+        let snapshot = trace.snapshot(diagnostic_outcome(&IdeviceError::Socket(ErrorKind::ConnectionRefused.into())));
+        assert_eq!(snapshot["stage"], "lockdown-tcp-connect");
+        assert_eq!(snapshot["endpoint"], "192.0.2.2:62078");
+        assert_eq!(snapshot["outcome"], "refused");
+        assert!(snapshot["localEndpoint"].is_null());
+        trace.connected(Some("192.0.2.1:1234".into()), LockdownClient::LOCKDOWND_PORT);
+        trace.stage("device-identity");
+        let snapshot = trace.snapshot(diagnostic_outcome(&IdeviceError::InvalidHostID));
+        assert_eq!(snapshot["stage"], "device-identity");
+        assert_eq!(snapshot["outcome"], "trust-rejected");
+        assert_eq!(snapshot["localEndpoint"], "192.0.2.1:1234");
+        trace.connecting("192.0.2.2", 49152);
+        assert_eq!(trace.snapshot("timeout")["stage"], "service-tcp-connect");
+        assert!(trace.snapshot("timeout")["localEndpoint"].is_null());
     }
 }
 
@@ -776,6 +918,7 @@ pub extern "system" fn Java_dev_idev_Link_execute(
     input: JString,
 ) -> jstring {
     static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    let trace = ConnectionTrace::new();
     let call = || -> ResultBox<Value> {
         let raw: String = env.get_string(&input)?.into();
         let req: Value = serde_json::from_str(&raw)?;
@@ -784,6 +927,7 @@ pub extern "system" fn Java_dev_idev_Link_execute(
             link: env.new_global_ref(obj)?,
             address: req["address"].as_str().unwrap_or("").into(),
             record: B64.decode(req["record"].as_str().unwrap_or(""))?,
+            trace: trace.clone(),
         };
         let rt = RT.get_or_init(|| {
             tokio::runtime::Builder::new_multi_thread()
@@ -821,15 +965,16 @@ pub extern "system" fn Java_dev_idev_Link_execute(
         })
     };
     let value = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(call)) {
-        Ok(Ok(v)) => json!({"result":v}),
+        Ok(Ok(v)) => json!({"result":v,"diagnostic":trace.snapshot("ok")}),
         Ok(Err(e)) => {
             let mut msg = e.to_string();
             if let Some(cause) = e.source() {
                 msg.push_str(&format!(" ({cause})"))
             }
-            json!({"error":msg, "retryableTransport": retryable_transport(e.as_ref())})
+            json!({"error":msg, "retryableTransport": retryable_transport(e.as_ref()),
+                "diagnostic":trace.snapshot(diagnostic_outcome(e.as_ref()))})
         }
-        Err(_) => json!({"error":"Native service interrupted"}),
+        Err(_) => json!({"error":"Native service interrupted", "diagnostic":trace.snapshot("interrupted")}),
     };
     env.new_string(value.to_string())
         .map(|s| s.into_raw())

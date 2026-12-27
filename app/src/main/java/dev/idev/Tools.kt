@@ -42,6 +42,9 @@ data class State(
     val canRetryPaired: Boolean = false,
     val info: String = "",
     val idle: Int = 10,
+    val connectionDiagnostic: ConnectionDiagnostic? = null,
+    val developerDiagnostic: ConnectionDiagnostic? = null,
+    val connectionNetwork: String? = null,
 )
 
 fun display(v: Any): String =
@@ -196,14 +199,52 @@ class Tools : Application(), dev.idev.studio.StudioHost {
                 val attached = link?.takeIf { it.mux == null } ?: continue
                 try {
                     attached.call("info")
+                    if (attached === link) recordConnectionDiagnostic(attached, attached.lastConnectionDiagnostic)
                 } catch (cancel: CancellationException) {
                     throw cancel
                 } catch (failure: Exception) {
-                    if (attached === link)
+                    if (attached === link) {
+                        recordConnectionDiagnostic(attached, (failure as? LinkCallFailure)?.diagnostic, failed = true)
                         connectionLost(attached, (failure as? LinkCallFailure)?.retryableTransport == true)
+                    }
                 }
             }
         }
+    }
+
+    // Describe the app's default network without changing Android/VPN routing.
+    // LinkProperties is informational; only a connected socket proves its own local endpoint.
+    private fun defaultNetworkFor(address: String): String? {
+        if (address.isEmpty()) return null
+        return runCatching {
+            val manager = getSystemService(android.net.ConnectivityManager::class.java)!!
+            val network = manager.activeNetwork ?: return@runCatching "No available default network"
+            val caps = manager.getNetworkCapabilities(network)
+            val props = manager.getLinkProperties(network)
+            val transport = when {
+                caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) == true -> "VPN"
+                caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true -> "Wi-Fi"
+                caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET) == true -> "Ethernet"
+                caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) == true -> "Cellular"
+                else -> "Unknown"
+            }
+            val match = if (validDeviceIp(address)) {
+                val destination = java.net.InetAddress.getByAddress(address.split('.').map { it.toInt().toByte() }.toByteArray())
+                props?.routes?.filter { it.matches(destination) }?.maxByOrNull { it.destination.prefixLength }
+            } else null
+            buildString {
+                append(transport)
+                props?.interfaceName?.let { append(" · "); append(it) }
+                append(" · ")
+                append(if (match != null) "Advertised route ${match.destination}" else "No matching advertised route")
+            }
+        }.getOrElse { "Default network unavailable" }
+    }
+
+    private fun recordConnectionDiagnostic(n: Link?, diagnostic: ConnectionDiagnostic?, failed: Boolean = false) {
+        val report = diagnostic ?: if (failed) ConnectionDiagnostic("local-preflight", "not-verified") else null
+        val network = n?.address?.let(::defaultNetworkFor)
+        state.update { it.copy(connectionDiagnostic = report, connectionNetwork = network) }
     }
 
     fun message(text: String) {
@@ -295,6 +336,7 @@ class Tools : Application(), dev.idev.studio.StudioHost {
         scope.launch {
             var next: Link? = null
             try {
+                state.update { it.copy(connectionDiagnostic = null, developerDiagnostic = null, connectionNetwork = null) }
                 message("Identifying iPhone…")
                 val n = withContext(Dispatchers.IO) { make() }
                 next = n
@@ -314,7 +356,11 @@ class Tools : Application(), dev.idev.studio.StudioHost {
                     Choice.CONNECT -> activate(n, epoch)
                 }
             } catch (e: Exception) {
-                if (epoch == connectionEpoch) message("Connection failed • ${e.message}")
+                if (epoch == connectionEpoch) {
+                    val d = (e as? LinkCallFailure)?.diagnostic
+                    recordConnectionDiagnostic(next, d, failed = true)
+                    message("Connection failed • ${d?.brief ?: "Local connection setup not verified"}")
+                }
             } finally {
                 if (next !== link && next !== candidate) next?.close()
                 finishConnectionAttempt()
@@ -341,7 +387,11 @@ class Tools : Application(), dev.idev.studio.StudioHost {
             try {
                 activate(n, epoch)
             } catch (e: Exception) {
-                if (epoch == connectionEpoch) message("Switch failed • ${e.message}")
+                if (epoch == connectionEpoch) {
+                    val d = (e as? LinkCallFailure)?.diagnostic
+                    recordConnectionDiagnostic(n, d, failed = true)
+                    message("Switch failed • ${d?.brief ?: "Local connection setup not verified"}")
+                }
             } finally {
                 if (n !== link) n.close()
                 finishConnectionAttempt()
@@ -417,6 +467,8 @@ class Tools : Application(), dev.idev.studio.StudioHost {
                 busy = false,
             )
         }
+        recordConnectionDiagnostic(n, n.lastConnectionDiagnostic)
+        state.update { it.copy(developerDiagnostic = null) }
         monitorWifi(n.mux == null)
         if (prefs.getBoolean("clear." + n.uid, false)) {
             clearLocation(n)
@@ -447,6 +499,7 @@ class Tools : Application(), dev.idev.studio.StudioHost {
     fun checkSetup() {
         val l = link ?: return
         scope.launch {
+            var serviceFailure: ConnectionDiagnostic? = null
             val result =
                 runCatching {
                         val mode = runCatching { l.call("mode") as JSONObject }.getOrNull()
@@ -466,12 +519,14 @@ class Tools : Application(), dev.idev.studio.StudioHost {
                         }
                     }
                     .getOrElse {
-                        "Developer services unavailable. Unlock the iPhone and retry. ${it.message}"
+                        serviceFailure = (it as? LinkCallFailure)?.diagnostic
+                        "Developer services unavailable. Unlock the iPhone and retry. ${serviceFailure?.brief.orEmpty()}"
                     }
             if (l === link)
                 state.update {
                     it.copy(
                         setup = result,
+                        developerDiagnostic = serviceFailure ?: l.lastDeveloperDiagnostic,
                         status = if (it.busy || it.status.startsWith("Restoration unconfirmed")) it.status
                             else if (result == null) "Developer services ready" else "Partial setup",
                     )
@@ -487,6 +542,7 @@ class Tools : Application(), dev.idev.studio.StudioHost {
         simulatedPin = null
         state.update { it.copy(resumeOnConnect = false) }
         releaseConnection("Disconnected. Connect when you're ready.")
+        state.update { it.copy(connectionDiagnostic = null, developerDiagnostic = null, connectionNetwork = null) }
     }
 
     private fun connectionLost(attached: Link, retry: Boolean) {
@@ -498,12 +554,14 @@ class Tools : Application(), dev.idev.studio.StudioHost {
         state.update { it.awaitRouteReconnect() }
         releaseConnection(
             when {
-                retryTarget is TrustedEndpoint.Wifi -> "Waiting for your paired iPhone…"
+                retryTarget is TrustedEndpoint.Wifi && retry -> "Waiting for your paired iPhone…"
+                retryTarget is TrustedEndpoint.Wifi -> "Wi-Fi reconnect paused. Review the connection diagnostics."
                 !retry -> "Connection ended. Unlock your iPhone and reconnect."
                 else -> "Connection lost. Reconnect your iPhone."
             }
         )
-        if (retryTarget is TrustedEndpoint.Wifi || retry) retryPaired()
+        if (retry) retryPaired()
+        else if (retryTarget is TrustedEndpoint.Wifi) monitorWifi(false)
     }
 
     fun cancelPairedRetry() {
@@ -548,8 +606,18 @@ class Tools : Application(), dev.idev.studio.StudioHost {
                         } catch (cancel: CancellationException) {
                             throw cancel
                         } catch (e: Exception) {
-                            message("Waiting for your paired iPhone • ${e.message}")
-                            false
+                            if (retryTarget != target || link != null || lastUid != target.uid) return@retryWifi true
+                            val failure = e as? LinkCallFailure
+                            recordConnectionDiagnostic(probe, failure?.diagnostic, failed = true)
+                            if (failure?.retryableTransport == true) {
+                                message("Waiting for your paired iPhone • ${failure.diagnostic?.brief ?: "Transport unavailable"}")
+                                false
+                            } else {
+                                // Never keep retrying a trust denial, identity error, or unsupported request.
+                                message("Reconnect paused • ${failure?.diagnostic?.brief ?: "Verify saved pairing"}")
+                                monitorWifi(false)
+                                true
+                            }
                         } finally {
                             if (probe !== link) {
                                 probe.close()
@@ -682,10 +750,11 @@ class Tools : Application(), dev.idev.studio.StudioHost {
                 object : NsdManager.DiscoveryListener {
                     override fun onDiscoveryStarted(s: String) {}
 
-                    override fun onDiscoveryStopped(s: String) {}
+                    override fun onDiscoveryStopped(s: String) { discovering = false }
 
                     override fun onStartDiscoveryFailed(s: String, e: Int) {
-                        message("Discovery unavailable. Use a saved IP or USB.")
+                        discovering = false
+                        message("Local discovery unavailable. Use an allowed saved IP or USB.")
                     }
 
                     override fun onStopDiscoveryFailed(s: String, e: Int) {}
