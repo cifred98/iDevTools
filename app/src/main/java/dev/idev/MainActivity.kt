@@ -438,6 +438,15 @@ fun Console(t: Tools) {
                             }
                         }
                     }
+                    if (s.connectionDiagnostic != null || (advanced && s.developerDiagnostic != null)) {
+                        CardBox {
+                            Text("Connection diagnostics", fontWeight = FontWeight.Bold)
+                            Text("Read-only details for the last connection. Nothing is sent outside the app.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                            s.connectionNetwork?.let { Text("Android default network: $it") }
+                            s.connectionDiagnostic?.let { ConnectionReport("Basic connection", it) }
+                            s.developerDiagnostic?.let { ConnectionReport("Developer service", it) }
+                        }
+                    }
                     if (s.setup != null) {
                         CardBox {
                             Text("Setup needs attention", fontWeight = FontWeight.Bold)
@@ -451,6 +460,10 @@ fun Console(t: Tools) {
                     if (advanced || (s.uid == null && s.saved.isNotEmpty())) {
                         CardBox {
                             Text("Devices", fontWeight = FontWeight.Bold)
+                            Text("Modern wireless · RemotePairing", fontWeight = FontWeight.Medium)
+                            Text(WirelessTransportPolicy.modernStatus, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(WirelessTransportPolicy.modernReason, color = Muted, style = MaterialTheme.typography.bodySmall)
+                            Text(WirelessTransportPolicy.legacyStatus, color = Muted, style = MaterialTheme.typography.bodySmall)
                             s.saved.forEach { (uid, name) ->
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text("$name · ${uid.takeLast(4)}", Modifier.weight(1f))
@@ -467,7 +480,7 @@ fun Console(t: Tools) {
                                 DeviceIp(t, uid, name, s.customIps[uid], s.uid == uid && s.transport == "USB")
                                 s.nearby.values.distinct().filterNot { it == s.customIps[uid] }.forEach { ip ->
                                     if (uid != s.uid || (s.transport != "USB" && !t.isConnectedTo(uid, ip)))
-                                        Action("Connect $name via $ip") { t.wifi(ip, uid) }
+                                        Action("Legacy Wi-Fi · $name via $ip") { t.wifi(ip, uid) }
                                 }
                             }
                             if (advanced) {
@@ -764,14 +777,25 @@ fun ToolPage(page: Int, t: Tools, s: State, ask: (String, () -> Unit) -> Unit) {
 }
 
 @Composable
+private fun ConnectionReport(label: String, diagnostic: ConnectionDiagnostic) {
+    Text(label, fontWeight = FontWeight.Medium)
+    Text(diagnostic.brief, color = if (diagnostic.outcome == "ok") Muted else MaterialTheme.colorScheme.error)
+    diagnostic.endpoint?.let { Text("Last endpoint: $it", color = Muted) }
+    diagnostic.localEndpoint?.let { Text("Socket source: $it", color = Muted) }
+    if (diagnostic.elapsedMs > 0) Text("Elapsed: ${diagnostic.elapsedMs} ms", color = Muted)
+    diagnostic.heartbeatLabel?.let { Text(it, color = Muted) }
+    diagnostic.guidance?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+}
+
+@Composable
 private fun DeviceIp(t: Tools, uid: String, name: String, saved: String?, usb: Boolean) {
     var editing by rememberSaveable(uid) { mutableStateOf(false) }
     Row(verticalAlignment = Alignment.CenterVertically) {
         if (saved != null && !usb) {
-            OutlinedButton({ t.wifi(saved, uid) }, Modifier.weight(1f)) { Text("Connect · $saved") }
+            OutlinedButton({ t.wifi(saved, uid) }, Modifier.weight(1f)) { Text("Legacy IP · $saved") }
         }
         TextButton({ editing = true }) {
-            Text(if (saved == null) "Connect by IP" else if (usb) "Edit IP · $saved" else "Edit IP")
+            Text(if (saved == null) "Legacy IP" else if (usb) "Edit IP · $saved" else "Edit IP")
         }
     }
     if (!editing) return
@@ -780,10 +804,10 @@ private fun DeviceIp(t: Tools, uid: String, name: String, saved: String?, usb: B
     val valid = validDeviceIp(ip)
     AlertDialog(
         onDismissRequest = { editing = false },
-        title = { Text("Connect to $name") },
+        title = { Text("Legacy IP · $name") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("Enter the iPhone’s Tailscale or local IPv4 address. It will be saved for automatic reconnection. USB takes priority.")
+                Text("Enter the iPhone’s IPv4 address on a network that permits the legacy wireless service. VPN reachability is not a guarantee of iOS service access. The address is saved for reconnection; USB takes priority.")
                 OutlinedTextField(
                     value, { value = it }, singleLine = true,
                     label = { Text("IPv4 address") },

@@ -39,4 +39,92 @@ class RoutePlaybackTest {
         assertEquals(0, RouteProgress.from(500, 80)?.remaining)
     }
 
+    @Test
+    fun pingPongTurnsAtEndpointsWithoutSkippingOrReplayingTheWholePath() {
+        val path = listOf("a", "b", "c", "d")
+        val route = Route(path)
+        val points = mutableListOf<String>()
+        val legProgress = mutableListOf<Int>()
+        val returning = mutableListOf<Boolean>()
+        repeat(13) {
+            points += requireNotNull(route.current())
+            // Reading an unacknowledged point must not consume it.
+            assertEquals(points.last(), route.current())
+            route.accepted()
+            legProgress += route.legElapsed
+            returning += route.returning
+        }
+        assertEquals(listOf("a", "b", "c", "d", "c", "b", "a", "b", "c", "d", "c", "b", "a"), points)
+        assertEquals(listOf(0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2, 0), legProgress)
+        assertEquals(listOf(false, false, false, true, true, true, false, false, false, true, true, true, false), returning)
+        assertEquals(path, route.points)
+        assertFalse(route.stopped)
+    }
+
+    @Test
+    fun reconnectAtTurnaroundReplaysOnlyLastAcknowledgedPointAndDoesNotChangeDirection() {
+        val route = Route(listOf("a", "b", "c"))
+        route.reconnect() // Nothing acknowledged yet.
+        assertEquals("a", route.current())
+        repeat(3) { route.accepted() }
+        assertTrue(route.returning)
+        assertEquals("b", route.current())
+        route.reconnect()
+        route.reconnect()
+        assertEquals("c", route.current())
+        route.accepted()
+        assertEquals(0, route.legElapsed)
+        assertTrue(route.returning)
+        assertEquals("b", route.current())
+        route.accepted()
+        assertEquals(1, route.legElapsed)
+        route.reconnect()
+        assertEquals("b", route.current())
+        route.accepted()
+        assertEquals(1, route.legElapsed)
+        assertEquals("a", route.current())
+        route.accepted()
+        assertFalse(route.returning)
+        route.reconnect()
+        assertEquals("a", route.current())
+        route.accepted()
+        assertEquals("b", route.current())
+    }
+
+    @Test
+    fun returningRoutePreservesProgressAndManualPauseAcrossDisconnect() {
+        val running = State(task = "gps", uid = "fixture", elapsed = 2,
+            routeReturning = true, routeLegTotal = 6, routePosition = "[1.0,2.0]")
+        val interrupted = running.awaitRouteReconnect().pauseRouteOnDisconnect().copy(uid = null)
+        assertTrue(interrupted.routeReturning)
+        assertEquals(6, interrupted.routeLegTotal)
+        assertEquals(2, interrupted.elapsed)
+        assertEquals(running, interrupted.copy(uid = "fixture").onAuthenticated())
+        val manual = running.copy(resumeOnConnect = false).pauseRouteOnDisconnect().copy(uid = null)
+        assertTrue(manual.copy(uid = "fixture").onAuthenticated().paused)
+        assertTrue(manual.copy(uid = "fixture").onAuthenticated().routeReturning)
+    }
+
+    @Test
+    fun twoPointAndSinglePointRoutesAreBoundedAndStopIsTerminal() {
+        val two = Route(listOf("a", "b"))
+        repeat(20) { index ->
+            assertEquals(if (index % 2 == 0) "a" else "b", two.current())
+            two.accepted()
+        }
+        two.stop()
+        two.reconnect()
+        two.accepted()
+        assertNull(two.current())
+        assertEquals(listOf("a", "b"), two.points)
+        val one = Route(listOf("only"))
+        repeat(3) {
+            assertEquals("only", one.current())
+            one.accepted()
+            assertEquals(0, one.legElapsed)
+        }
+        one.stop()
+        assertNull(one.current())
+    }
+
 }

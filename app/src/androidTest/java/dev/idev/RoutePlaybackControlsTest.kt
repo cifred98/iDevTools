@@ -51,11 +51,11 @@ class RoutePlaybackControlsTest {
         ui.setContent { MaterialTheme { Column { RoutePlaybackProgress(state.value, total.value) } } }
         val progress = ui.onNodeWithContentDescription("Simulated route progress")
         progress.assert(SemanticsMatcher.expectValue(
-            SemanticsProperties.StateDescription, "50 percent complete. Estimated time remaining: 40 seconds.",
+            SemanticsProperties.StateDescription, "Outbound leg. 50 percent complete. Estimated time to turnaround: 40 seconds.",
         ))
-        ui.runOnIdle { state.value = state.value.pauseRouteOnDisconnect().copy(uid = null) }
+        ui.runOnIdle { state.value = state.value.copy(routeReturning = true).pauseRouteOnDisconnect().copy(uid = null) }
         progress.assert(SemanticsMatcher.expectValue(
-            SemanticsProperties.StateDescription, "Paused. 50 percent complete. Estimated time remaining: 40 seconds.",
+            SemanticsProperties.StateDescription, "Paused. Return leg. 50 percent complete. Estimated time to turnaround: 40 seconds.",
         ))
         ui.runOnIdle { total.value = null }
         progress.assertDoesNotExist()

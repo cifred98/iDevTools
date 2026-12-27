@@ -66,8 +66,20 @@ class Vault(ctx: Context) {
     }
 }
 
-internal class LinkCallFailure(message: String, val retryableTransport: Boolean) :
-    IllegalStateException(message)
+internal class LinkCallFailure(
+    message: String,
+    val retryableTransport: Boolean,
+    val diagnostic: ConnectionDiagnostic? = null,
+) : IllegalStateException(message)
+
+private fun JSONObject.toConnectionDiagnostic(): ConnectionDiagnostic {
+    fun field(key: String) = optString(key).takeIf { it.isNotBlank() && it != "null" }
+    return ConnectionDiagnostic(
+        stage = optString("stage", "request"), outcome = optString("outcome", "protocol-error"),
+        endpoint = field("endpoint"), localEndpoint = field("localEndpoint"),
+        heartbeat = optString("heartbeat", "not-checked"), elapsedMs = optLong("elapsedMs"),
+    )
+}
 
 class Link(
     val mux: PortSource? = null, val address: String = "",
@@ -82,6 +94,10 @@ class Link(
     val id = UUID.randomUUID().toString()
     var uid = ""
     private var record = ""
+    @Volatile var lastConnectionDiagnostic: ConnectionDiagnostic? = null
+        private set
+    @Volatile var lastDeveloperDiagnostic: ConnectionDiagnostic? = null
+        private set
 
     external fun nextFrame(owner: String): ByteArray?
 
@@ -101,8 +117,17 @@ class Link(
                     .put("address", address)
                     .put("record", record)
             val res = JSONObject(execute(req.toString()))
-            if (res.has("error"))
-                throw LinkCallFailure(res.getString("error").take(260), res.optBoolean("retryableTransport"))
+            val diagnostic = res.optJSONObject("diagnostic")?.toConnectionDiagnostic()
+            if (cmd in setOf("info", "trustedInfo", "identify")) lastConnectionDiagnostic = diagnostic
+            if (cmd == "services") lastDeveloperDiagnostic = diagnostic
+            if (res.has("error")) {
+                // Connection and setup errors are classified without showing arbitrary
+                // device-provided protocol messages (which may contain private data).
+                val message = if (cmd in setOf("info", "trustedInfo", "identify", "services", "wireless"))
+                    diagnostic?.brief ?: "Connection or service setup failed"
+                else res.getString("error").take(260)
+                throw LinkCallFailure(message, res.optBoolean("retryableTransport"), diagnostic)
+            }
             res.get("result")
         }
 
